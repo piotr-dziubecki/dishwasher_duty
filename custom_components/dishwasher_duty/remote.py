@@ -237,6 +237,13 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             is_open = state["state"] == "on"
             cycle_id = attributes.get(ATTR_CYCLE_ID) if is_open else None
             claimers = [self._local_person(p) for p in attributes[ATTR_CURRENT_CLAIMERS]]
+            # Closed windows carry no ID to compare against the latest timeline row.
+            if not is_open:
+                after = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
+                if after["state"] != "off":
+                    if retry:
+                        return await self._read_consistent(retry=False)
+                    raise ValueError("Window opened during refresh")
             if is_open and (
                 not isinstance(cycle_id, str)
                 or not cycle_id

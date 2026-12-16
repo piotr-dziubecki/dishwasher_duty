@@ -40,6 +40,7 @@ class DutyApi:
     current = CYCLE2
     stale_people = False
     close_during_read = False
+    open_during_read = False
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -87,6 +88,9 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         if service == "get_statistics":
+            if self.open_during_read:
+                self.open_during_read = False
+                self.current = CYCLE2
             if self.close_during_read:
                 self.close_during_read = False
                 self.current = None
@@ -407,4 +411,15 @@ async def test_inconsistent_participants_are_not_published(hass, remote_api):
     api.stale_people = True
     await entry.runtime_data.async_refresh()
     assert not entry.runtime_data.last_update_success
+    assert not api.writes
+
+
+async def test_closed_window_can_open_during_statistics_read(hass, remote_api):
+    api, origin = remote_api
+    api.current = None
+    entry = await setup_remote(hass, origin)
+    api.open_during_read = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.claim_open
+    assert entry.runtime_data.data["cycle_id"] == CYCLE2
     assert not api.writes
