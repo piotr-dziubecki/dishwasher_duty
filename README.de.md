@@ -193,6 +193,23 @@ Bei mehreren Spülmaschinen ist auch `config_entry_id` erforderlich. Ein nachget
 ergibt eine Gutschrift. In der Zeitleiste zeigt `claimed_at` den Zeitpunkt der Erfassung.
 Für den aktuell offenen Zyklus verwende die normale Claim-Aktion oder die Buttons.
 
+### Leere Spülgänge und gemeinsame Anzeigen
+
+Für einen abgeschlossenen Spülgang ohne Beteiligte setzt
+`dishwasher_duty.mark_empty` den Status `empty`. Gib die lokale
+`config_entry_id` und die genaue `cycle_id` aus `get_statistics` an.
+Der Spülgang bleibt in der Historie und zählt zu `total_cycles` und
+`empty_cycles`. Er bringt keine Punkte und ist keine offene Aufgabe.
+`undo_empty` stellt den Eintrag mit denselben IDs zur späteren Zuordnung
+über `claim_past_cycle` wieder her. Das aktuelle Zeitfenster bleibt unverändert.
+
+Prüfe `cycle_actions` vor der Anzeige. Für `cancel_claim` im offenen Zeitfenster
+wird zusätzlich die konfigurierte Person benötigt. Auf beiden Systemen ist die
+Berechtigung zur Steuerung der Claimable-Entität erforderlich. Bei fehlender
+Antwort zuerst den Spülgang erneut lesen. Sichere die Historie und aktualisiere
+beide Installationen vor dem ersten leeren Spülgang. Behalte die kompatible
+Integration auch bei einem Wechsel zur alten Anzeige.
+
 ## Automationsbeispiele
 
 **1. Haushalt benachrichtigen, wenn ein Zyklus auf einen Claim wartet**

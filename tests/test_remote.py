@@ -35,9 +35,15 @@ class DutyApi:
 
     available = True
     reject_writes = False
+    supports_empty = False
+    drop_response = False
     current = CYCLE2
+    stale_people = False
+    close_during_read = False
+    open_during_read = False
+    changed = "before"
+    close_after_stats = False
     finish_during_read = False
-    current_people = ()
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -59,15 +65,24 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         current = self.timeline[-1]
+        if self.close_after_stats and self.calls and self.calls[-1][0] == "get_statistics":
+            self.changed = "after"
+            self.close_after_stats = False
+            current["status"] = "empty"
         return web.json_response(
             {
                 "entity_id": REMOTE_CLAIMABLE,
+                "last_changed": self.changed,
                 "state": "on" if self.current else "off",
                 "attributes": {
                     "cycle_id": self.current,
                     "claim_open_since": current["finished_timestamp"] if self.current else None,
                     "co_claim_window_until": None,
-                    "current_claimers": self.current_people,
+                    "current_claimers": ["person.home_alice"]
+                    if self.stale_people
+                    else current["claimers"]
+                    if self.current
+                    else [],
                 },
             }
         )
@@ -81,6 +96,13 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         if service == "get_statistics":
+            if self.open_during_read:
+                self.open_during_read = False
+                self.current = CYCLE2
+            if self.close_during_read:
+                self.close_during_read = False
+                self.current = None
+                self.timeline[-1]["status"] = "empty"
             if self.finish_during_read:
                 self.finish_during_read = False
                 self.current = None
@@ -100,13 +122,31 @@ class DutyApi:
                         "total_cycles": len(self.timeline),
                         "unclaimed_cycles": sum(c["status"] == "unclaimed" for c in self.timeline),
                         "per_person": {},
+                        **(
+                            {
+                                "empty_cycles": sum(c["status"] == "empty" for c in self.timeline),
+                                "cycle_actions": ["mark_empty", "undo_empty", "cancel_claim"],
+                            }
+                            if self.supports_empty
+                            else {}
+                        ),
                         "timeline": self.timeline,
                     },
                 }
             )
-        assert service in {"claim", "claim_past_cycle"}
+        assert service in {"cancel_claim", "claim", "claim_past_cycle", "mark_empty", "undo_empty"}
         if self.reject_writes:
             raise web.HTTPServiceUnavailable()
+        if service == "cancel_claim":
+            assert data["cycle_id"] == self.current
+            self.timeline[-1]["claimers"].remove(data["person"])
+            return web.json_response([])
+        if service in {"mark_empty", "undo_empty"}:
+            cycle = next(c for c in self.timeline if c["cycle_id"] == data["cycle_id"])
+            cycle["status"] = "empty" if service == "mark_empty" else "unclaimed"
+            if self.drop_response:
+                raise web.HTTPGatewayTimeout()
+            return web.json_response([])
         if service == "claim":
             assert data["cycle_id"] == self.current
             self.current = None
@@ -319,12 +359,106 @@ async def test_remote_displays_authority_claim_after_five_second_poll(hass, free
     assert hass.states.get(LOCAL_ALICE).state == "1.0"
 
 
+async def test_remote_empty_requires_authority_support_and_confirms_exact_cycle(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    fields = {"config_entry_id": entry.entry_id, "cycle_id": CYCLE1}
+    assert hass.services.has_service(DOMAIN, "mark_empty")
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert not api.writes
+    api.supports_empty = True
+    await call(hass, "mark_empty", fields)
+    stats = await call(hass, "get_statistics", response=True)
+    assert stats["empty_cycles"] == 1
+    assert stats["timeline"][0]["status"] == "empty"
+    assert entry.runtime_data.data["cycle_id"] == CYCLE2
+    await call(hass, "undo_empty", fields)
+    assert api.writes == [
+        (action, {"config_entry_id": REMOTE_ENTRY, "cycle_id": CYCLE1})
+        for action in ("mark_empty", "undo_empty")
+    ]
+    api.reject_writes = True
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 3
+    assert entry.runtime_data.data["statistics"]["empty_cycles"] == 0
+    api.available = False
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 3
+
+
+async def test_lost_response_reads_back_once_and_exact_remote_cancel_maps_person(hass, remote_api):
+    api, origin = remote_api
+    api.supports_empty = True
+    api.drop_response = True
+    entry = await setup_remote(hass, origin)
+    fields = {"config_entry_id": entry.entry_id, "cycle_id": CYCLE1}
+    await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 1
+    assert entry.runtime_data.data["statistics"]["empty_cycles"] == 1
+    api.timeline[-1]["claimers"] = ["person.home_alice"]
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "cancel_claim", {**fields, "person": "person.alice"})
+    await call(hass, "cancel_claim", {**fields, "cycle_id": CYCLE2, "person": "person.alice"})
+    assert api.writes[1:] == [
+        (
+            "cancel_claim",
+            {"config_entry_id": REMOTE_ENTRY, "cycle_id": CYCLE2, "person": "person.home_alice"},
+        )
+    ]
+    assert entry.runtime_data.data["timeline"][-1]["claimers"] == []
+
+
+async def test_retry_inconsistent_claim_window_without_writing(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    api.close_during_read = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.last_update_success
+    assert not entry.runtime_data.claim_open
+    assert entry.runtime_data.data["empty_cycles"] == 1
+    assert not api.writes
+
+
+async def test_inconsistent_participants_are_not_published(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    api.stale_people = True
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    assert not api.writes
+
+
+async def test_closed_window_can_open_during_statistics_read(hass, remote_api):
+    api, origin = remote_api
+    api.current = None
+    entry = await setup_remote(hass, origin)
+    api.open_during_read = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.claim_open
+    assert entry.runtime_data.data["cycle_id"] == CYCLE2
+    assert not api.writes
+
+
+async def test_window_opened_and_closed_between_two_off_reads(hass, remote_api):
+    api, origin = remote_api
+    api.current = None
+    entry = await setup_remote(hass, origin)
+    api.calls.clear()
+    api.close_after_stats = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.data["empty_cycles"] == 1
+    assert not entry.runtime_data.claim_open
+    assert not api.writes
+
+
 @pytest.mark.parametrize("current", [False, True])
 async def test_remote_alias_cannot_absorb_a_different_person(hass, remote_api, current):
     api, origin = remote_api
     if current:
-        api.current_people = ["person.alice"]
-        api.timeline[-1]["claimers"] = list(api.current_people)
+        api.timeline[-1]["claimers"] = ["person.alice"]
     else:
         api.timeline[0].update(
             status="claimed",

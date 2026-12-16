@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Mark or undo an empty run by entry and cycle ID, including through a compatible remote client. Exact cancellation is available during a shared unload window.
 - Action `claim_past_cycle` to assign an older unclaimed cycle by ID after a new programme starts.
 - Claim timestamps in the `get_statistics` timeline.
 - Remote client mode for a second Home Assistant instance to share the authority's

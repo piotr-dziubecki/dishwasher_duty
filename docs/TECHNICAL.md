@@ -176,7 +176,11 @@ automatically repeated.
 
 Use `dishwasher_duty.claim` with the intended `cycle_id` and person on the
 client. Use `dishwasher_duty.claim_past_cycle` for a closed cycle. The client
-rejects `claim_multiple`, `cancel_claim` and `reset_statistics`. Existing
+rejects `claim_multiple`, unscoped `cancel_claim` and `reset_statistics`.
+When the authority advertises them via `cycle_actions`, the client forwards
+`mark_empty`, `undo_empty` and `cancel_claim` with both identifiers. Cancellation
+also requires a configured person. The client checks the selected cycle after
+a missing response. Inconsistent open-window reads are retried once. Existing
 per-person button entities retain their IDs but cannot submit an exact cycle ID,
 so use the services to claim remotely. Local configuration choices for appliance
 states and co-claiming apply on the authority.

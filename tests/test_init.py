@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Context
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
@@ -674,3 +675,135 @@ async def test_diagnostics_redacts_persons(hass):
     assert diag["state"]["total_cycles"] == 1
     assert diag["recent_cycles"][-1]["credits"] == {"person_2": 1.0}
     assert diag["source_sensor"]["state"] == "finished"
+
+
+async def test_empty_is_a_completed_cycle_not_a_duty_and_survives_reload(hass):
+    entry = await setup_integration(hass, allow_co_claim=False)
+    await _run_cycle(hass)
+    target = {
+        "config_entry_id": entry.entry_id,
+        "cycle_id": entry.runtime_data.cycles[0]["cycle_id"],
+    }
+
+    async def call(name, **extra):
+        await hass.services.async_call(DOMAIN, name, {**target, **extra}, blocking=True)
+
+    assert hass.services.has_service(DOMAIN, "mark_empty")
+    await call("mark_empty")
+    await call("mark_empty")
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    stats = c.get_statistics(None, None, None)
+    assert (stats["total_cycles"], stats["unclaimed_cycles"], stats["empty_cycles"]) == (1, 0, 1)
+    assert stats["timeline"][0]["status"] == "empty"
+    assert stats["timeline"][0]["claimed_at"] is None
+    assert not c.claim_open and not stats["per_person"]
+    for action in ("claim", "claim_past_cycle"):
+        with pytest.raises(ServiceValidationError):
+            await call(action, person="person.alice")
+    await _run_cycle(hass)
+    new = c.data["cycle_id"]
+    await call("undo_empty")
+    await call("undo_empty")
+    assert c.data["cycle_id"] == new and c.claim_open
+    assert c.get_statistics(None, None, None)["unclaimed_cycles"] == 2
+    await call("claim_past_cycle", person="person.alice")
+    with pytest.raises(ServiceValidationError):
+        await call("mark_empty")
+    with pytest.raises(ServiceValidationError):
+        await call("undo_empty")
+    assert c.get_statistics(None, None, None)["per_person"]["person.alice"]["credits"] == 1
+
+
+async def test_empty_requires_exact_target_and_cannot_erase_pending_participants(hass):
+    import voluptuous as vol
+
+    entry = await setup_integration(hass, allow_co_claim=True)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    target = {"config_entry_id": entry.entry_id, "cycle_id": c.data["cycle_id"]}
+    assert hass.services.has_service(DOMAIN, "undo_empty")
+    for key in target:
+        for fields in [{key: target[key]}, {**target, key: ""}]:
+            with pytest.raises(vol.Invalid):
+                await hass.services.async_call(DOMAIN, "mark_empty", fields, blocking=True)
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(
+                DOMAIN, "mark_empty", {**target, key: "missing"}, blocking=True
+            )
+    await c.async_claim("person.alice")
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "mark_empty", target, blocking=True)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            "cancel_claim",
+            {**target, "cycle_id": "another", "person": "person.alice"},
+            blocking=True,
+        )
+    assert c.cycles[0]["claimers"] == ["person.alice"]
+    await hass.services.async_call(
+        DOMAIN, "cancel_claim", {**target, "person": "person.alice"}, blocking=True
+    )
+    await hass.services.async_call(DOMAIN, "mark_empty", target, blocking=True)
+    await hass.services.async_call(DOMAIN, "undo_empty", target, blocking=True)
+    assert c.get_statistics(None, None, None)["unclaimed_cycles"] == 1
+    assert not c.claim_open
+    await c.async_claim_past_cycle(target["cycle_id"], "person.bob")
+    assert c.get_statistics(None, None, None)["empty_cycles"] == 0
+
+
+async def test_history_decisions_refresh_the_claimable_entity_without_moving_open_window(hass):
+    entry = await setup_integration(hass)
+    await _run_cycle(hass)
+    first = entry.runtime_data.data["cycle_id"]
+    await _run_cycle(hass)
+    current = entry.runtime_data.data["cycle_id"]
+    for service, count in (("mark_empty", 1), ("undo_empty", 0)):
+        await hass.services.async_call(
+            DOMAIN, service, {"config_entry_id": entry.entry_id, "cycle_id": first}, blocking=True
+        )
+        state = hass.states.get("binary_sensor.dishwasher_duty_claimable")
+        assert state.attributes.get("empty_cycles") == count
+        assert state.attributes["cycle_id"] == current
+
+
+async def test_read_only_user_cannot_change_a_cycle(hass, hass_read_only_user):
+    """Do not advertise or execute these actions for a read-only HA account."""
+    entry = await setup_integration(hass, allow_co_claim=True)
+    await _run_cycle(hass)
+    target = {"config_entry_id": entry.entry_id}
+    context = Context(user_id=hass_read_only_user.id)
+    stats = await hass.services.async_call(
+        DOMAIN, SERVICE_GET_STATISTICS, target, blocking=True, return_response=True, context=context
+    )
+    assert not stats["cycle_actions"]
+    target["cycle_id"] = stats["timeline"][0]["cycle_id"]
+    for name in ("mark_empty", "undo_empty", "cancel_claim"):
+        data = {**target, "person": "person.alice"} if name == "cancel_claim" else target
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(DOMAIN, name, data, blocking=True, context=context)
+    assert entry.runtime_data.claim_open
+
+
+async def test_legacy_cancel_respects_control_and_removed_participant(hass, hass_read_only_user):
+    entry = await setup_integration(hass, allow_co_claim=True)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    await c.async_claim("person.alice")
+    data = {"person": "person.alice", "config_entry_id": entry.entry_id}
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "cancel_claim",
+            data,
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    c._config[CONF_PERSONS] = ["person.bob"]
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "cancel_claim", {**data, "cycle_id": c.data["cycle_id"]}, blocking=True
+        )
+    assert c.cycles[-1]["claimers"] == ["person.alice"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import logging
@@ -32,11 +33,16 @@ from .const import (
     ATTR_PERSON,
     ATTR_START,
     CONF_PERSONS,
+    CYCLE_ACTIONS,
     DOMAIN,
+    SERVICE_CANCEL_CLAIM,
     SERVICE_CLAIM,
     SERVICE_CLAIM_PAST_CYCLE,
     SERVICE_GET_STATISTICS,
+    SERVICE_MARK_EMPTY,
+    SERVICE_UNDO_EMPTY,
     STATUS_CLAIMED,
+    STATUS_EMPTY,
     STATUS_UNCLAIMED,
 )
 from .coordinator import calculate_person_stats, normalize_person
@@ -189,7 +195,12 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise ValueError("Invalid cycle counts")
             if not isinstance(stats["timeline"], list) or not isinstance(stats["per_person"], dict):
                 raise ValueError("Invalid statistics collections")
+            actions = stats.get("cycle_actions", [])
+            if not isinstance(actions, list):
+                raise ValueError("Invalid cycle actions")
             return {
+                "cycle_actions": [name for name in CYCLE_ACTIONS if name in actions],
+                "empty_cycles": sum(c["status"] == STATUS_EMPTY for c in stats["timeline"]),
                 "start": stats["start"],
                 "end": stats["end"],
                 "total_cycles": stats["total_cycles"],
@@ -263,6 +274,7 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "timeline": timeline,
                 "total_cycles": statistics["total_cycles"],
                 "claim_open": is_open,
+                "empty_cycles": statistics["empty_cycles"],
                 ATTR_CYCLE_ID: cycle_id,
                 ATTR_CURRENT_CLAIMERS: claimers,
                 ATTR_CURRENT_CYCLE_CLAIMED_BY: claimers,
@@ -312,6 +324,49 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not cycle_id:
             raise ServiceValidationError("Remote Dishwasher Duty requires an explicit cycle_id")
         await self._async_claim(SERVICE_CLAIM_PAST_CYCLE, cycle_id, person)
+
+    async def async_set_empty(self, cycle_id: str, *, empty: bool) -> None:
+        """Only forward a decision about one identified, unassigned cycle."""
+        await self._async_cycle_action(
+            SERVICE_MARK_EMPTY if empty else SERVICE_UNDO_EMPTY, cycle_id
+        )
+
+    async def async_cancel_claim(self, person: str, *, cycle_id: str) -> None:
+        """Only forward cancellation scoped to the current cycle and mapped person."""
+        await self._async_cycle_action(SERVICE_CANCEL_CLAIM, cycle_id, person)
+
+    async def _async_cycle_action(
+        self, action: str, cycle_id: str, person: str | None = None
+    ) -> None:
+        async with self._claim_lock:
+            data = await self._async_require_refresh()
+            if action not in data["statistics"]["cycle_actions"]:
+                raise ServiceValidationError(UNSUPPORTED)
+            payload = {ATTR_CONFIG_ENTRY_ID: self._remote.config_entry_id, ATTR_CYCLE_ID: cycle_id}
+            if person is not None:
+                if data[ATTR_CYCLE_ID] != cycle_id or not self.claim_open:
+                    raise ServiceValidationError("The selected cycle is no longer open")
+                payload[ATTR_PERSON] = self._person(person)
+
+            def confirmed(snapshot: dict[str, Any]) -> bool:
+                cycle = next(
+                    (c for c in snapshot["timeline"] if c[ATTR_CYCLE_ID] == cycle_id), None
+                )
+                if not cycle:
+                    raise ServiceValidationError("The selected cycle is unavailable")
+                if person is not None:
+                    return self._local_person(payload[ATTR_PERSON]) not in cycle["claimers"]
+                if cycle["claimers"] or cycle["status"] not in (STATUS_EMPTY, STATUS_UNCLAIMED):
+                    raise ServiceValidationError("The selected cycle already has participants")
+                return (cycle["status"] == STATUS_EMPTY) == (action == SERVICE_MARK_EMPTY)
+
+            if confirmed(data):
+                return
+            # A response can be lost after commit. Read back before reporting the outcome.
+            with suppress(UpdateFailed):
+                await self._request("POST", f"{_SERVICE_PATH}{action}", data=payload)
+            if not confirmed(await self._async_require_refresh()):
+                raise ServiceValidationError("The remote cycle change could not be confirmed")
 
     async def _async_claim(
         self, service: Literal["claim", "claim_past_cycle"], cycle_id: str, person: str

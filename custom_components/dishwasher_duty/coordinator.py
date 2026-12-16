@@ -38,6 +38,7 @@ from .const import (
     CONF_PERSONS,
     CONF_RUNNING_VALUE,
     CONF_SOURCE_SENSOR,
+    CYCLE_ACTIONS,
     DEFAULT_ALLOW_CO_CLAIM,
     DEFAULT_CO_CLAIM_WINDOW,
     DEFAULT_DEBOUNCE,
@@ -47,6 +48,7 @@ from .const import (
     IGNORED_STATES,
     ISSUE_SOURCE_SENSOR_MISSING,
     STATUS_CLAIMED,
+    STATUS_EMPTY,
     STATUS_UNCLAIMED,
     STORAGE_KEY_PREFIX,
     STORAGE_VERSION,
@@ -501,6 +503,8 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise _validation_error("cycle_not_found", cycle_id=cycle_id, title=title)
             if self._claim_open and cycle_id == self._current_cycle_id:
                 raise _validation_error("cycle_still_open", cycle_id=cycle_id, title=title)
+            if cycle["status"] == STATUS_EMPTY:
+                raise _validation_error("cycle_empty", cycle_id=cycle_id, title=title)
             if cycle["status"] == STATUS_CLAIMED:
                 if cycle["claimers"] == [person]:
                     return
@@ -511,13 +515,40 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._save()
         self.async_set_updated_data(self._snapshot())
 
-    async def async_cancel_claim(self, person: str) -> None:
+    async def async_set_empty(self, cycle_id: str, *, empty: bool) -> None:
+        """Resolve an unassigned run without distributing a credit, or undo that decision."""
+        title = self.config_entry.title
+        async with self._lock:
+            cycle = self._find_cycle(cycle_id)
+            if cycle is None:
+                raise _validation_error("cycle_not_found", cycle_id=cycle_id, title=title)
+            if cycle["claimers"] or cycle["status"] not in (STATUS_EMPTY, STATUS_UNCLAIMED):
+                raise _validation_error("cycle_already_claimed", cycle_id=cycle_id, title=title)
+            target = STATUS_EMPTY if empty else STATUS_UNCLAIMED
+            if cycle["status"] == target:
+                return
+            # Undo returns to history. Reopening a window could displace a newer run.
+            if empty and self._current_cycle_id == cycle_id:
+                self._close_window_state()
+            cycle["status"] = target
+            self._save()
+        self.async_set_updated_data(self._snapshot())
+
+    async def async_cancel_claim(self, person: str, *, cycle_id: str | None = None) -> None:
         """Withdraw a person's claim while the window is still open."""
         person = self._normalize_person(person)
         async with self._lock:
+            if person not in self.persons:
+                raise _validation_error(
+                    "person_not_authorised", person=person, title=self.config_entry.title
+                )
             cycle = self._current_cycle()
             if not self._claim_open or cycle is None:
                 raise _validation_error("no_open_cycle", title=self.config_entry.title)
+            if cycle_id is not None and cycle[ATTR_CYCLE_ID] != cycle_id:
+                raise _validation_error(
+                    "cycle_not_open", cycle_id=cycle_id, title=self.config_entry.title
+                )
             if person in cycle["claimers"]:
                 cycle["claimers"].remove(person)
                 if not cycle["claimers"]:
@@ -611,6 +642,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         timeline: list[dict] = []
         total = 0
         unclaimed = 0
+        empty = 0
         for cycle in self.cycles:
             ts_raw = cycle.get("finished_timestamp")
             ts = dt_util.parse_datetime(ts_raw) if ts_raw else None
@@ -621,7 +653,9 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if end and ts > end:
                 continue
             total += 1
-            if cycle.get("status") != STATUS_CLAIMED:
+            if cycle.get("status") == STATUS_EMPTY:
+                empty += 1
+            elif cycle.get("status") != STATUS_CLAIMED:
                 unclaimed += 1
             timeline.append(
                 {
@@ -645,6 +679,8 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "end": end.isoformat() if end else None,
             "total_cycles": total,
             "unclaimed_cycles": unclaimed,
+            "empty_cycles": empty,
+            "cycle_actions": list(CYCLE_ACTIONS),
             "per_person": per_person,
             "timeline": timeline,
         }
@@ -693,6 +729,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return {
             "total_cycles": self.total_cycles,
             "claim_open": self._claim_open,
+            "empty_cycles": sum(c.get("status") == STATUS_EMPTY for c in self.cycles),
             ATTR_CYCLE_ID: cycle[ATTR_CYCLE_ID] if self._claim_open and cycle else None,
             "current_claimers": claimers,
             # Kept for backwards compatibility - same value as current_claimers.

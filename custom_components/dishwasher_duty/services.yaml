@@ -81,6 +81,12 @@ cancel_claim:
   name: Cancel claim
   description: Withdraw a person's claim while the claim window is still open.
   fields:
+    cycle_id:
+      name: Cycle ID
+      description: Restrict cancellation to this open cycle. Requires the entry ID.
+      required: false
+      selector:
+        text:
     person:
       name: Person
       description: Person entity ID (person.mia), its slug (mia) or display name (Mia).
@@ -154,3 +160,39 @@ reset_statistics:
       selector:
         config_entry:
           integration: dishwasher_duty
+
+mark_empty:
+  name: Mark empty cycle
+  description: Keep the run in history without assigning an unload.
+  fields:
+    config_entry_id:
+      name: Dishwasher
+      description: Local Dishwasher Duty config entry ID.
+      required: true
+      selector:
+        config_entry:
+          integration: dishwasher_duty
+    cycle_id:
+      name: Cycle ID
+      description: Exact cycle ID from get_statistics.
+      required: true
+      selector:
+        text:
+
+undo_empty:
+  name: Undo empty cycle
+  description: Return an empty run to unassigned history.
+  fields:
+    config_entry_id:
+      name: Dishwasher
+      description: Local Dishwasher Duty config entry ID.
+      required: true
+      selector:
+        config_entry:
+          integration: dishwasher_duty
+    cycle_id:
+      name: Cycle ID
+      description: Exact cycle ID from get_statistics.
+      required: true
+      selector:
+        text:
