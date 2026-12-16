@@ -36,6 +36,7 @@ STORAGE_VERSION = 1
 STORAGE_KEY_PREFIX = f"{DOMAIN}."
 
 # --- Cycle status ----------------------------------------------------------
+STATUS_EMPTY = "empty"
 STATUS_UNCLAIMED = "unclaimed"
 STATUS_CLAIMED = "claimed"
 
@@ -45,6 +46,9 @@ SERVICE_CLAIM_MULTIPLE = "claim_multiple"
 SERVICE_CLAIM_PAST_CYCLE = "claim_past_cycle"
 SERVICE_CANCEL_CLAIM = "cancel_claim"
 SERVICE_GET_STATISTICS = "get_statistics"
+SERVICE_MARK_EMPTY = "mark_empty"
+SERVICE_UNDO_EMPTY = "undo_empty"
+CYCLE_ACTIONS = (SERVICE_MARK_EMPTY, SERVICE_UNDO_EMPTY, SERVICE_CANCEL_CLAIM)
 SERVICE_RESET_STATISTICS = "reset_statistics"
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"

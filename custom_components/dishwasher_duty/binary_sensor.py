@@ -48,6 +48,7 @@ class ClaimableBinarySensor(DishwasherDutyEntity, BinarySensorEntity):
         data = self.coordinator.data or {}
         return {
             ATTR_CYCLE_ID: data.get(ATTR_CYCLE_ID),
+            "empty_cycles": data.get("empty_cycles", 0),
             ATTR_CLAIM_OPEN_SINCE: data.get("claim_open_since"),
             ATTR_CO_CLAIM_WINDOW_UNTIL: data.get("co_claim_window_until"),
             ATTR_CURRENT_CLAIMERS: data.get("current_claimers", []),

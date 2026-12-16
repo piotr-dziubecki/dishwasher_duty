@@ -308,3 +308,26 @@ Released under the [MIT License](LICENSE).
 
 Created and maintained by [@Jo-Highness](https://github.com/Jo-Highness). Built for
 [Home Assistant](https://www.home-assistant.io/) and distributed via [HACS](https://hacs.xyz/).
+
+### Empty runs and shared displays
+
+For cleaning or maintenance runs, call `dishwasher_duty.mark_empty` with the
+local `config_entry_id` and the exact `cycle_id` returned by
+`dishwasher_duty.get_statistics`. This closes that run's claim window. Only a
+finished run without participants can be marked. The run stays in the timeline
+with status `empty` and counts in `total_cycles` and `empty_cycles`, with no
+credits or pending duty. Existing unassigned history stays unassigned.
+Use `dishwasher_duty.undo_empty` with the same identifiers to return the run
+to unassigned history. Assign it with `claim_past_cycle`. Undo never reopens
+an active window or displaces a later cycle.
+
+Clients should check the response's `cycle_actions` before showing these
+actions. The list also advertises exact `cancel_claim` for withdrawing a
+person from an open shared unload window. Supply both IDs and `person`.
+Remote clients only forward these actions when the authority advertises them.
+A missing response needs a fresh read of the selected cycle before retrying.
+
+Back up the authority and upgrade both installations before enabling empty
+runs. Older authorities do not understand this status and may treat an empty
+run as unassigned. Keep the compatible authority when rolling back a dashboard.
+Do not overwrite later assignments with an older backup.

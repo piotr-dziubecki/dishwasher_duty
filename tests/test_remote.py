@@ -35,6 +35,8 @@ class DutyApi:
 
     available = True
     reject_writes = False
+    supports_empty = False
+    drop_response = False
     current = CYCLE2
 
     def __init__(self):
@@ -89,13 +91,31 @@ class DutyApi:
                         "total_cycles": len(self.timeline),
                         "unclaimed_cycles": sum(c["status"] == "unclaimed" for c in self.timeline),
                         "per_person": {},
+                        **(
+                            {
+                                "empty_cycles": sum(c["status"] == "empty" for c in self.timeline),
+                                "cycle_actions": ["mark_empty", "undo_empty", "cancel_claim"],
+                            }
+                            if self.supports_empty
+                            else {}
+                        ),
                         "timeline": self.timeline,
                     },
                 }
             )
-        assert service in {"claim", "claim_past_cycle"}
+        assert service in {"cancel_claim", "claim", "claim_past_cycle", "mark_empty", "undo_empty"}
         if self.reject_writes:
             raise web.HTTPServiceUnavailable()
+        if service == "cancel_claim":
+            assert data["cycle_id"] == self.current
+            self.timeline[-1]["claimers"].remove(data["person"])
+            return web.json_response([])
+        if service in {"mark_empty", "undo_empty"}:
+            cycle = next(c for c in self.timeline if c["cycle_id"] == data["cycle_id"])
+            cycle["status"] = "empty" if service == "mark_empty" else "unclaimed"
+            if self.drop_response:
+                raise web.HTTPGatewayTimeout()
+            return web.json_response([])
         if service == "claim":
             assert data["cycle_id"] == self.current
             self.current = None
@@ -306,3 +326,55 @@ async def test_remote_displays_authority_claim_after_five_second_poll(hass, free
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(LOCAL_CLAIMABLE).state == "off"
     assert hass.states.get(LOCAL_ALICE).state == "1.0"
+
+
+async def test_remote_empty_requires_authority_support_and_confirms_exact_cycle(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    fields = {"config_entry_id": entry.entry_id, "cycle_id": CYCLE1}
+    assert hass.services.has_service(DOMAIN, "mark_empty")
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert not api.writes
+    api.supports_empty = True
+    await call(hass, "mark_empty", fields)
+    stats = await call(hass, "get_statistics", response=True)
+    assert stats["empty_cycles"] == 1
+    assert stats["timeline"][0]["status"] == "empty"
+    assert entry.runtime_data.data["cycle_id"] == CYCLE2
+    await call(hass, "undo_empty", fields)
+    assert api.writes == [
+        (action, {"config_entry_id": REMOTE_ENTRY, "cycle_id": CYCLE1})
+        for action in ("mark_empty", "undo_empty")
+    ]
+    api.reject_writes = True
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 3
+    assert entry.runtime_data.data["statistics"]["empty_cycles"] == 0
+    api.available = False
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 3
+
+
+async def test_lost_response_reads_back_once_and_exact_remote_cancel_maps_person(hass, remote_api):
+    api, origin = remote_api
+    api.supports_empty = True
+    api.drop_response = True
+    entry = await setup_remote(hass, origin)
+    fields = {"config_entry_id": entry.entry_id, "cycle_id": CYCLE1}
+    await call(hass, "mark_empty", fields)
+    assert len(api.writes) == 1
+    assert entry.runtime_data.data["statistics"]["empty_cycles"] == 1
+    api.timeline[-1]["claimers"] = ["person.home_alice"]
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "cancel_claim", {**fields, "person": "person.alice"})
+    await call(hass, "cancel_claim", {**fields, "cycle_id": CYCLE2, "person": "person.alice"})
+    assert api.writes[1:] == [
+        (
+            "cancel_claim",
+            {"config_entry_id": REMOTE_ENTRY, "cycle_id": CYCLE2, "person": "person.home_alice"},
+        )
+    ]
+    assert entry.runtime_data.data["timeline"][-1]["claimers"] == []

@@ -37,7 +37,9 @@ from .const import (
     SERVICE_CLAIM_MULTIPLE,
     SERVICE_CLAIM_PAST_CYCLE,
     SERVICE_GET_STATISTICS,
+    SERVICE_MARK_EMPTY,
     SERVICE_RESET_STATISTICS,
+    SERVICE_UNDO_EMPTY,
 )
 from .coordinator import DishwasherDutyCoordinator, person_key
 from .remote import (
@@ -69,7 +71,15 @@ CLAIM_MULTIPLE_SCHEMA = vol.Schema(
 CLAIM_PAST_CYCLE_SCHEMA = vol.Schema(
     {vol.Required(ATTR_CYCLE_ID): cv.string, vol.Required(ATTR_PERSON): cv.string, **_ENTRY_FIELD}
 )
-CANCEL_SCHEMA = vol.Schema({vol.Required(ATTR_PERSON): cv.string, **_ENTRY_FIELD})
+_EXACT_CYCLE = {
+    vol.Required(ATTR_CONFIG_ENTRY_ID): vol.All(str, vol.Length(min=1)),
+    vol.Required(ATTR_CYCLE_ID): vol.All(str, vol.Length(min=1)),
+}
+EMPTY_SCHEMA = vol.Schema(_EXACT_CYCLE)
+CANCEL_SCHEMA = vol.Any(
+    vol.Schema({vol.Required(ATTR_PERSON): cv.string, **_EXACT_CYCLE}),
+    vol.Schema({vol.Required(ATTR_PERSON): cv.string, **_ENTRY_FIELD}),
+)
 GET_STATS_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_START): cv.datetime,
@@ -229,7 +239,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
         coordinator = _coordinator_for_cycle_call(hass, call)
         await coordinator.async_claim_past_cycle(call.data[ATTR_CYCLE_ID], call.data[ATTR_PERSON])
 
+    async def _handle_empty(call: ServiceCall) -> None:
+        coordinator = _coordinator_for_cycle_call(hass, call)
+        await coordinator.async_set_empty(
+            call.data[ATTR_CYCLE_ID], empty=call.service == SERVICE_MARK_EMPTY
+        )
+
     async def _handle_cancel(call: ServiceCall) -> None:
+        if ATTR_CYCLE_ID in call.data:
+            coordinator = _coordinator_for_cycle_call(hass, call)
+            await coordinator.async_cancel_claim(
+                call.data[ATTR_PERSON], cycle_id=call.data[ATTR_CYCLE_ID]
+            )
+            return
         _require_local(hass)
         person = call.data[ATTR_PERSON]
         coordinators = [c for c in _coordinators_for_call(hass, call) if c.knows_person(person)]
@@ -274,6 +296,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         _handle_claim_past_cycle,
         schema=CLAIM_PAST_CYCLE_SCHEMA,
     )
+    for action in (SERVICE_MARK_EMPTY, SERVICE_UNDO_EMPTY):
+        hass.services.async_register(DOMAIN, action, _handle_empty, schema=EMPTY_SCHEMA)
     hass.services.async_register(DOMAIN, SERVICE_CANCEL_CLAIM, _handle_cancel, schema=CANCEL_SCHEMA)
     hass.services.async_register(
         DOMAIN,

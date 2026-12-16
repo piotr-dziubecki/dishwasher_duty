@@ -136,6 +136,9 @@
     },
     "cycle_already_claimed": {
       "message": "{title}: Zyklus {cycle_id} wurde bereits geclaimt."
+    },
+    "cycle_empty": {
+      "message": "{title}: Zyklus {cycle_id} wurde als leer markiert."
     }
   },
   "issues": {
@@ -188,6 +191,10 @@
         "config_entry_id": {
           "name": "Spülmaschine",
           "description": "Optional - der zu verwendende Dishwasher-Duty-Eintrag. Für die Statistik erforderlich, wenn mehrere Spülmaschinen eingerichtet sind."
+        },
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "Bei Angabe ist die Eintrags-ID erforderlich."
         }
       }
     },
@@ -242,6 +249,34 @@
         "config_entry_id": {
           "name": "Spülmaschine",
           "description": "Erforderlich, wenn mehrere Spülmaschinen eingerichtet sind."
+        }
+      }
+    },
+    "mark_empty": {
+      "name": "Leeren Zyklus markieren",
+      "description": "Zyklus ohne Punkte abschließen.",
+      "fields": {
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "Zyklus-ID aus get_statistics."
+        },
+        "config_entry_id": {
+          "name": "Geschirrspüler",
+          "description": "ID des lokalen Konfigurationseintrags."
+        }
+      }
+    },
+    "undo_empty": {
+      "name": "Markierung als leer aufheben",
+      "description": "Den Zyklus wieder zur Zuordnung freigeben.",
+      "fields": {
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "Zyklus-ID aus get_statistics."
+        },
+        "config_entry_id": {
+          "name": "Geschirrspüler",
+          "description": "ID des lokalen Konfigurationseintrags."
         }
       }
     }
