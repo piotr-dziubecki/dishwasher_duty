@@ -13,6 +13,7 @@ from .const import (
     ATTR_CLAIM_OPEN_SINCE,
     ATTR_CO_CLAIM_WINDOW_UNTIL,
     ATTR_CURRENT_CLAIMERS,
+    ATTR_CYCLE_ID,
 )
 from .coordinator import DishwasherDutyCoordinator
 from .entity import DishwasherDutyEntity
@@ -46,6 +47,7 @@ class ClaimableBinarySensor(DishwasherDutyEntity, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         data = self.coordinator.data or {}
         return {
+            ATTR_CYCLE_ID: data.get(ATTR_CYCLE_ID),
             ATTR_CLAIM_OPEN_SINCE: data.get("claim_open_since"),
             ATTR_CO_CLAIM_WINDOW_UNTIL: data.get("co_claim_window_until"),
             ATTR_CURRENT_CLAIMERS: data.get("current_claimers", []),

@@ -42,11 +42,13 @@ STATUS_CLAIMED = "claimed"
 # --- Services --------------------------------------------------------------
 SERVICE_CLAIM = "claim"
 SERVICE_CLAIM_MULTIPLE = "claim_multiple"
+SERVICE_CLAIM_PAST_CYCLE = "claim_past_cycle"
 SERVICE_CANCEL_CLAIM = "cancel_claim"
 SERVICE_GET_STATISTICS = "get_statistics"
 SERVICE_RESET_STATISTICS = "reset_statistics"
 
 ATTR_CONFIG_ENTRY_ID = "config_entry_id"
+ATTR_CYCLE_ID = "cycle_id"
 ATTR_PERSON = "person"
 ATTR_PERSONS = "persons"
 ATTR_START = "start"
@@ -58,6 +60,7 @@ ISSUE_SOURCE_SENSOR_MISSING = "source_sensor_missing"
 # --- Entity attribute keys -------------------------------------------------
 ATTR_LAST_CYCLE_FINISHED = "last_cycle_finished"
 ATTR_CURRENT_CYCLE_CLAIMED_BY = "current_cycle_claimed_by"
+ATTR_LAST_CLAIM_AT = "last_claim_at"
 ATTR_LAST_CLAIM_CREDITS = "last_claim_credits"
 
 ATTR_CLAIM_OPEN_SINCE = "claim_open_since"

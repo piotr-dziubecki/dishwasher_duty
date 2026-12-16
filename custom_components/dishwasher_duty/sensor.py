@@ -18,6 +18,7 @@ from .const import (
     ATTR_CREDITS_TOTAL,
     ATTR_CURRENT_CYCLE_CLAIMED_BY,
     ATTR_LAST_CLAIM,
+    ATTR_LAST_CLAIM_AT,
     ATTR_LAST_CLAIM_CREDITS,
     ATTR_LAST_CYCLE_FINISHED,
 )
@@ -58,6 +59,7 @@ class TotalCyclesSensor(DishwasherDutyEntity, SensorEntity):
         return {
             ATTR_LAST_CYCLE_FINISHED: data.get(ATTR_LAST_CYCLE_FINISHED),
             ATTR_CURRENT_CYCLE_CLAIMED_BY: data.get(ATTR_CURRENT_CYCLE_CLAIMED_BY),
+            ATTR_LAST_CLAIM_AT: data.get(ATTR_LAST_CLAIM_AT),
             ATTR_LAST_CLAIM_CREDITS: data.get(ATTR_LAST_CLAIM_CREDITS),
         }
 

@@ -124,6 +124,18 @@
     },
     "multiple_entries": {
       "message": "Es sind mehrere Dishwasher-Duty-Einträge eingerichtet - wähle einen über das Feld config_entry_id."
+    },
+    "cycle_not_found": {
+      "message": "{title}: Es gibt keinen Zyklus mit der ID {cycle_id}."
+    },
+    "cycle_not_open": {
+      "message": "{title}: Der offene Zyklus hat gewechselt. Zyklus {cycle_id} konnte nicht geclaimt werden."
+    },
+    "cycle_still_open": {
+      "message": "{title}: Zyklus {cycle_id} ist noch offen. Verwende die normale Claim-Aktion."
+    },
+    "cycle_already_claimed": {
+      "message": "{title}: Zyklus {cycle_id} wurde bereits geclaimt."
     }
   },
   "issues": {
@@ -141,9 +153,13 @@
           "name": "Person",
           "description": "Person-Entitäts-ID (person.mia), deren Slug (mia) oder Anzeigename (Mia)."
         },
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "Zyklus-ID aus dem Claimable-Sensor. Der Zyklus muss zum Claimen offen sein."
+        },
         "config_entry_id": {
           "name": "Spülmaschine",
-          "description": "Optional - der zu verwendende Dishwasher-Duty-Eintrag. Für die Statistik erforderlich, wenn mehrere Spülmaschinen eingerichtet sind."
+          "description": "Erforderlich, wenn eine Zyklus-ID angegeben wird und mehrere Spülmaschinen eingerichtet sind."
         }
       }
     },
@@ -208,6 +224,24 @@
         "config_entry_id": {
           "name": "Spülmaschine",
           "description": "Optional - der zu verwendende Dishwasher-Duty-Eintrag. Für die Statistik erforderlich, wenn mehrere Spülmaschinen eingerichtet sind."
+        }
+      }
+    },
+    "claim_past_cycle": {
+      "name": "Älteren Zyklus claimen",
+      "description": "Einen früheren, nicht geclaimten Zyklus einer Person zuordnen.",
+      "fields": {
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "ID aus der Zeitleiste der Aktion get_statistics."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Person-Entitäts-ID (person.mia), deren Slug (mia) oder Anzeigename (Mia)."
+        },
+        "config_entry_id": {
+          "name": "Spülmaschine",
+          "description": "Erforderlich, wenn mehrere Spülmaschinen eingerichtet sind."
         }
       }
     }

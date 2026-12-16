@@ -14,7 +14,7 @@ co-claimers. The full history is persisted and exposed as per-person statistics.
 
 ```
 custom_components/dishwasher_duty/
-├── __init__.py        # async_setup (5 actions: claim, claim_multiple, cancel_claim,
+├── __init__.py        # async_setup (claim, claim_multiple, claim_past_cycle, cancel_claim,
 │                      #   get_statistics[response], reset_statistics), entry setup/unload,
 │                      #   migration 1.1 -> 1.2, orphaned-entity cleanup
 ├── manifest.json      # config_flow, iot_class=calculated, after_dependencies=[person]
@@ -86,6 +86,10 @@ All mutating paths hold a single `asyncio.Lock` (events, claims, the co-claim ti
 `distribute_credits(claimers)` splits 1.0 to 2 decimals with exact sum: `base = ⌊100/n⌋` cents
 each, the leftover cents go to the earliest claimers (n=3 → 0.34/0.33/0.33 = 1.00).
 
+The `claim_past_cycle` action targets a stored cycle ID and one configured person. It
+finalises the older claim under the same lock as the live claim window and leaves any open
+cycle untouched.
+
 ## 5. Persistence
 
 `homeassistant.helpers.storage.Store` (`dishwasher_duty.<entry_id>`) holds `total_cycles`, the
@@ -106,15 +110,16 @@ period attributes roll over; a midnight rollover never touches `credits_total`.
 
 `get_statistics(start, end, person?)` (a `SupportsResponse.ONLY` service) returns
 `total_cycles`, `unclaimed_cycles`, `per_person` (participations + credit sum) and a
-chronological `timeline` for the range.
+chronological `timeline` for the range, including each cycle’s `claimed_at` timestamp.
 
 ## 7. Actions and multiple entries
 
 Actions are registered once in `async_setup` (`CONFIG_SCHEMA = config_entry_only_config_schema`)
 and resolve the entry at call time. Every action accepts an optional `config_entry_id`. Without
 it, `claim`/`claim_multiple`/`cancel_claim` go to the entries that know the person,
-`reset_statistics` affects all loaded entries, and `get_statistics` raises `multiple_entries` when
-more than one entry is loaded.
+`reset_statistics` affects all loaded entries, and `get_statistics` raises `multiple_entries`
+when more than one entry is loaded. `claim_past_cycle` requires a dishwasher ID when several
+entries are configured, even when only one is loaded.
 
 ## 8. Repairs and diagnostics
 
@@ -131,3 +136,47 @@ differ (case-insensitively). The value fields are `SelectSelector`s filled from 
 sensor's `options` attribute with `custom_value` allowed. `manifest.json`:
 `config_flow: true`, `iot_class: "calculated"`, `integration_type: "service"`,
 `after_dependencies: ["person"]`. Norwegian uses the canonical HA code `nb`.
+
+## Remote Dishwasher Duty client
+
+One Home Assistant owns the appliance tracking and claim history. A second Home
+Assistant can reuse its existing Dishwasher Duty config entry to display and
+claim that authority's cycles. The authority needs a version that exposes
+`cycle_id` on its claimable binary sensor and validates it for the `claim`
+action.
+
+On the client, keep the existing entry enabled to preserve its device, entity
+IDs, and configured persons. Add this to its private Home Assistant configuration
+and restart. Put the authority's token in the client's private `secrets.yaml`.
+
+```yaml
+dishwasher_duty:
+  remote:
+    local_entry_id: 01LOCALDUTYENTRY
+    url: https://authoritative-ha.example.org
+    token: !secret dishwasher_duty_remote_token
+    config_entry_id: 01REMOTEDUTYENTRY
+    claimable_entity: binary_sensor.dishwasher_duty_claimable
+    person_aliases:
+      person.tablet_alex: person.alex
+```
+
+The optional aliases map existing local person entity IDs to the IDs configured
+on the authority. Use HTTPS on any network that does not already protect the
+connection. Both Home Assistant instances should use the same time zone for
+the client credit sensors' daily, weekly, monthly and yearly totals.
+
+The client uses the selected entry to keep the device and entities available
+for discovery, even during an outage. It adds no appliance listener and never
+opens its Dishwasher Duty storage file. Existing local history remains on disk.
+The client polls every 5 seconds and fetches fresh authoritative data on service
+calls. It marks remote entities unavailable when it cannot read authoritative
+data. A failed or ambiguous post is reported to the caller and is never
+automatically repeated.
+
+Use `dishwasher_duty.claim` with the intended `cycle_id` and person on the
+client. Use `dishwasher_duty.claim_past_cycle` for a closed cycle. The client
+rejects `claim_multiple`, `cancel_claim` and `reset_statistics`. Existing
+per-person button entities retain their IDs but cannot submit an exact cycle ID,
+so use the services to claim remotely. Local configuration choices for appliance
+states and co-claiming apply on the authority.

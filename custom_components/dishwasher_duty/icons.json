@@ -32,6 +32,9 @@
     "claim_multiple": {
       "service": "mdi:account-multiple-check"
     },
+    "claim_past_cycle": {
+      "service": "mdi:history"
+    },
     "get_statistics": {
       "service": "mdi:chart-bar"
     },

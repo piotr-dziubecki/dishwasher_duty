@@ -10,11 +10,18 @@ claim:
       selector:
         entity:
           domain: person
+    cycle_id:
+      name: Cycle ID
+      description: >-
+        Exact open cycle ID from the Claimable sensor. Required in remote mode.
+      required: false
+      example: "1796387307-1"
+      selector:
+        text:
     config_entry_id:
       name: Dishwasher
       description: >-
-        Optional - the Dishwasher Duty entry to use. Required for statistics
-        when several dishwashers are set up.
+        Required when a cycle ID is supplied and several dishwashers are set up.
       required: false
       selector:
         config_entry:
@@ -38,6 +45,33 @@ claim_multiple:
       description: >-
         Optional - the Dishwasher Duty entry to use. Required for statistics
         when several dishwashers are set up.
+      required: false
+      selector:
+        config_entry:
+          integration: dishwasher_duty
+
+claim_past_cycle:
+  name: Claim past cycle
+  description: Assign a previously closed, unclaimed cycle to one person.
+  fields:
+    cycle_id:
+      name: Cycle ID
+      description: Cycle ID from the timeline returned by get_statistics.
+      required: true
+      example: "1796387307-1"
+      selector:
+        text:
+    person:
+      name: Person
+      description: Person entity ID (person.mia), its slug (mia) or display name (Mia).
+      required: true
+      example: person.mia
+      selector:
+        entity:
+          domain: person
+    config_entry_id:
+      name: Dishwasher
+      description: Required when several dishwashers are set up.
       required: false
       selector:
         config_entry:

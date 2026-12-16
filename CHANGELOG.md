@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Action `claim_past_cycle` to assign an older unclaimed cycle by ID after a new programme starts.
+- Claim timestamps in the `get_statistics` timeline.
+- Remote client mode for a second Home Assistant instance to share the authority's
+  claim state, history and statistics.
+- Optional cycle ID on current claims and the claimable sensor for exact-cycle assignments.
+
 ## [1.1.0] - 2026-10-16
 
 > **Note:** the minimum Home Assistant version is now **2025.2.0**. Entity IDs, unique IDs,

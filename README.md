@@ -86,6 +86,12 @@ the 1.0 is split among them.
 Copy `custom_components/dishwasher_duty/` into `<config>/custom_components/` and restart Home
 Assistant.
 
+## Shared history across two Home Assistant instances
+
+One instance tracks the dishwasher and keeps the history. A second instance,
+such as a wall tablet, can display the same statistics and submit assignments
+for a specific cycle. See [remote client setup](docs/TECHNICAL.md#remote-dishwasher-duty-client).
+
 ## Configuration
 
 Setup has two steps; both can be changed later via the entry's **Configure** button.
@@ -142,6 +148,7 @@ or the display name (`Mia`), case-insensitive.
 | `dishwasher_duty.claim` | `person` | Claim the open cycle for one person. |
 | `dishwasher_duty.claim_multiple` | `persons` | Claim for several people at once (credit shared equally). |
 | `dishwasher_duty.cancel_claim` | `person` | Withdraw a claim while the window is open. Fails with an error if no cycle is open. |
+| `dishwasher_duty.claim_past_cycle` | `cycle_id`, `person` | Assign an older unclaimed cycle to one configured person. |
 | `dishwasher_duty.get_statistics` | `start`, `end`, `person` (all optional) | Statistics as an **action response**. |
 | `dishwasher_duty.reset_statistics` | `person` (optional) | ⚠️ Deletes history: everything, or only this person's claims and credits. |
 
@@ -161,6 +168,20 @@ response_variable: stats
 
 `stats` contains `start`, `end`, `total_cycles`, `unclaimed_cycles`, `per_person`
 (`participations` and summed `credits` per person) and a chronological `timeline` of cycles.
+
+To fill in a missed claim after another programme starts, find the older cycle's `cycle_id` in
+the `get_statistics` timeline, then call:
+
+```yaml
+action: dishwasher_duty.claim_past_cycle
+data:
+  cycle_id: "1796387307-1"
+  person: person.mia
+```
+
+Add `config_entry_id` when several dishwashers are set up. An older claim earns one credit.
+The timeline's `claimed_at` records when the claim was entered. Use the regular claim action
+or buttons for the currently open cycle.
 
 ## Automation examples
 

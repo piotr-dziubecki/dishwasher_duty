@@ -28,6 +28,9 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ATTR_CYCLE_ID,
+    ATTR_LAST_CLAIM_AT,
+    ATTR_LAST_CLAIM_CREDITS,
     CONF_ALLOW_CO_CLAIM,
     CONF_CO_CLAIM_WINDOW,
     CONF_DEBOUNCE,
@@ -91,6 +94,84 @@ def _validation_error(key: str, **placeholders: str) -> ServiceValidationError:
         translation_key=key,
         translation_placeholders=placeholders or None,
     )
+
+
+def normalize_person(hass: HomeAssistant, persons: list[str], person: str) -> str:
+    """Resolve a person reference to a configured entity id.
+
+    Accepts the configured entity id (``person.mia``), its object-id slug
+    (``mia`` / ``Mia``, case-insensitive) or the person's display name
+    (``Mia``). Returns the input unchanged if nothing matches.
+    """
+    if person in persons:
+        return person
+    needle = person.strip().casefold()
+    for configured in persons:
+        if (
+            configured.casefold() == needle
+            or person_key(configured).casefold() == needle
+            or configured.casefold() == f"person.{needle}"
+        ):
+            return configured
+        state = hass.states.get(configured)
+        if state is not None and (state.name or "").casefold() == needle:
+            return configured
+    return person
+
+
+def _period_starts(now_local: datetime) -> dict[str, date]:
+    today = now_local.date()
+    return {
+        "today": today,
+        "week": today - timedelta(days=today.weekday()),
+        "month": today.replace(day=1),
+        "year": today.replace(month=1, day=1),
+    }
+
+
+def calculate_person_stats(cycles: list[dict], person: str) -> dict[str, Any]:
+    """Aggregate credit statistics for one person across all cycles."""
+    now_local = dt_util.now()
+    starts = _period_starts(now_local)
+    totals: dict[str, Any] = {
+        "credits_total": 0.0,
+        "credits_today": 0.0,
+        "credits_this_week": 0.0,
+        "credits_this_month": 0.0,
+        "credits_this_year": 0.0,
+        "claims_count_total": 0,
+        "last_claim": None,
+    }
+    for cycle in cycles:
+        credit = cycle.get("credits", {}).get(person)
+        if not credit:
+            continue
+        totals["credits_total"] += credit
+        totals["claims_count_total"] += 1
+        claimed_at = cycle.get("claimed_at") or cycle.get("finished_timestamp")
+        ts = dt_util.parse_datetime(claimed_at) if claimed_at else None
+        if ts is None:
+            continue
+        local = dt_util.as_local(ts)
+        if totals["last_claim"] is None or claimed_at > totals["last_claim"]:
+            totals["last_claim"] = claimed_at
+        if local.date() >= starts["today"]:
+            totals["credits_today"] += credit
+        if local.date() >= starts["week"]:
+            totals["credits_this_week"] += credit
+        if local.date() >= starts["month"]:
+            totals["credits_this_month"] += credit
+        if local.date() >= starts["year"]:
+            totals["credits_this_year"] += credit
+    for key in (
+        "credits_total",
+        "credits_today",
+        "credits_this_week",
+        "credits_this_month",
+        "credits_this_year",
+    ):
+        totals[key] = round(totals[key], 2)
+    return totals
 
 
 class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
@@ -353,8 +434,11 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _current_cycle(self) -> dict | None:
         if self._current_cycle_id is None:
             return None
+        return self._find_cycle(self._current_cycle_id)
+
+    def _find_cycle(self, cycle_id: str) -> dict | None:
         for cycle in reversed(self.cycles):
-            if cycle["cycle_id"] == self._current_cycle_id:
+            if cycle["cycle_id"] == cycle_id:
                 return cycle
         return None
 
@@ -362,17 +446,23 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return True if ``person`` resolves to a configured person."""
         return self._normalize_person(person) in self.persons
 
-    async def async_claim(self, person: str) -> None:
+    async def async_claim(self, person: str, *, cycle_id: str | None = None) -> None:
         """Claim the open cycle for a single person."""
-        await self.async_claim_multiple([person])
+        await self.async_claim_multiple([person], cycle_id=cycle_id)
 
-    async def async_claim_multiple(self, persons: list[str]) -> None:
+    async def async_claim_multiple(
+        self, persons: list[str], *, cycle_id: str | None = None
+    ) -> None:
         """Claim the open cycle for one or more people."""
         normalized = [self._normalize_person(p) for p in persons]
         async with self._lock:
             cycle = self._current_cycle()
             if not self._claim_open or cycle is None:
                 raise _validation_error("no_open_cycle", title=self.config_entry.title)
+            if cycle_id is not None and cycle[ATTR_CYCLE_ID] != cycle_id:
+                raise _validation_error(
+                    "cycle_not_open", cycle_id=cycle_id, title=self.config_entry.title
+                )
 
             for person in normalized:
                 if person not in self.persons:
@@ -396,6 +486,28 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 # First claim starts the co-claim window.
                 self._co_claim_until = dt_util.utcnow() + timedelta(seconds=self.co_claim_window)
                 self._schedule_co_claim_timer(self._co_claim_until)
+            self._save()
+        self.async_set_updated_data(self._snapshot())
+
+    async def async_claim_past_cycle(self, cycle_id: str, person: str) -> None:
+        """Assign a previously closed, unclaimed cycle to a configured person."""
+        person = self._normalize_person(person)
+        title = self.config_entry.title
+        async with self._lock:
+            if person not in self.persons:
+                raise _validation_error("person_not_authorised", person=person, title=title)
+            cycle = self._find_cycle(cycle_id)
+            if cycle is None:
+                raise _validation_error("cycle_not_found", cycle_id=cycle_id, title=title)
+            if self._claim_open and cycle_id == self._current_cycle_id:
+                raise _validation_error("cycle_still_open", cycle_id=cycle_id, title=title)
+            if cycle["status"] == STATUS_CLAIMED:
+                if cycle["claimers"] == [person]:
+                    return
+                raise _validation_error("cycle_already_claimed", cycle_id=cycle_id, title=title)
+
+            cycle["claimers"] = [person]
+            self._record_claim_locked(cycle)
             self._save()
         self.async_set_updated_data(self._snapshot())
 
@@ -434,17 +546,20 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _finalize_locked(self, cycle: dict) -> None:
         """Finalise the open cycle, distributing credit to its claimers."""
         if cycle["claimers"]:
-            cycle["credits"] = distribute_credits(cycle["claimers"])
-            cycle["status"] = STATUS_CLAIMED
-            cycle["claimed_at"] = dt_util.utcnow().isoformat()
-            _LOGGER.info(
-                "%s: cycle %s claimed by %s -> %s",
-                self.config_entry.title,
-                cycle["cycle_id"],
-                cycle["claimers"],
-                cycle["credits"],
-            )
+            self._record_claim_locked(cycle)
         self._close_window_state()
+
+    def _record_claim_locked(self, cycle: dict) -> None:
+        cycle["credits"] = distribute_credits(cycle["claimers"])
+        cycle["status"] = STATUS_CLAIMED
+        cycle["claimed_at"] = dt_util.utcnow().isoformat()
+        _LOGGER.info(
+            "%s: cycle %s claimed by %s -> %s",
+            self.config_entry.title,
+            cycle["cycle_id"],
+            cycle["claimers"],
+            cycle["credits"],
+        )
 
     def _close_window_state(self) -> None:
         self._claim_open = False
@@ -482,80 +597,10 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     # Statistics
     # ------------------------------------------------------------------
     def _normalize_person(self, person: str) -> str:
-        """Resolve a person reference to a configured entity id.
-
-        Accepts the configured entity id (``person.mia``), its object-id slug
-        (``mia`` / ``Mia``, case-insensitive) or the person's display name
-        (``Mia``). Returns the input unchanged if nothing matches.
-        """
-        if person in self.persons:
-            return person
-        needle = person.strip().casefold()
-        for configured in self.persons:
-            if (
-                configured.casefold() == needle
-                or person_key(configured).casefold() == needle
-                or configured.casefold() == f"person.{needle}"
-            ):
-                return configured
-            state = self.hass.states.get(configured)
-            if state is not None and (state.name or "").casefold() == needle:
-                return configured
-        return person
-
-    @staticmethod
-    def _period_starts(now_local: datetime) -> dict[str, date]:
-        today = now_local.date()
-        return {
-            "today": today,
-            "week": today - timedelta(days=today.weekday()),
-            "month": today.replace(day=1),
-            "year": today.replace(month=1, day=1),
-        }
+        return normalize_person(self.hass, self.persons, person)
 
     def person_stats(self, person: str) -> dict[str, Any]:
-        """Aggregate credit statistics for one person across all cycles."""
-        now_local = dt_util.now()
-        starts = self._period_starts(now_local)
-        totals: dict[str, Any] = {
-            "credits_total": 0.0,
-            "credits_today": 0.0,
-            "credits_this_week": 0.0,
-            "credits_this_month": 0.0,
-            "credits_this_year": 0.0,
-            "claims_count_total": 0,
-            "last_claim": None,
-        }
-        for cycle in self.cycles:
-            credit = cycle.get("credits", {}).get(person)
-            if not credit:
-                continue
-            totals["credits_total"] += credit
-            totals["claims_count_total"] += 1
-            claimed_at = cycle.get("claimed_at") or cycle.get("finished_timestamp")
-            ts = dt_util.parse_datetime(claimed_at) if claimed_at else None
-            if ts is None:
-                continue
-            local = dt_util.as_local(ts)
-            if totals["last_claim"] is None or claimed_at > totals["last_claim"]:
-                totals["last_claim"] = claimed_at
-            if local.date() >= starts["today"]:
-                totals["credits_today"] += credit
-            if local.date() >= starts["week"]:
-                totals["credits_this_week"] += credit
-            if local.date() >= starts["month"]:
-                totals["credits_this_month"] += credit
-            if local.date() >= starts["year"]:
-                totals["credits_this_year"] += credit
-        for key in (
-            "credits_total",
-            "credits_today",
-            "credits_this_week",
-            "credits_this_month",
-            "credits_this_year",
-        ):
-            totals[key] = round(totals[key], 2)
-        return totals
+        return calculate_person_stats(self.cycles, person)
 
     def get_statistics(
         self, start: datetime | None, end: datetime | None, person: str | None
@@ -582,6 +627,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 {
                     "cycle_id": cycle["cycle_id"],
                     "finished_timestamp": ts_raw,
+                    "claimed_at": cycle.get("claimed_at"),
                     "claimers": list(cycle.get("claimers", [])),
                     "credits": dict(cycle.get("credits", {})),
                     "status": cycle.get("status"),
@@ -643,9 +689,11 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _snapshot(self) -> dict[str, Any]:
         cycle = self._current_cycle()
         claimers = list(cycle["claimers"]) if cycle else []
+        latest_claim = self._latest_claim()
         return {
             "total_cycles": self.total_cycles,
             "claim_open": self._claim_open,
+            ATTR_CYCLE_ID: cycle[ATTR_CYCLE_ID] if self._claim_open and cycle else None,
             "current_claimers": claimers,
             # Kept for backwards compatibility - same value as current_claimers.
             "current_cycle_claimed_by": list(claimers),
@@ -654,14 +702,20 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 self._co_claim_until.isoformat() if self._co_claim_until else None
             ),
             "last_cycle_finished": (self.cycles[-1]["finished_timestamp"] if self.cycles else None),
-            "last_claim_credits": self._last_claim_credits(),
+            ATTR_LAST_CLAIM_AT: (
+                latest_claim.get("claimed_at") or latest_claim.get("finished_timestamp")
+                if latest_claim is not None
+                else None
+            ),
+            ATTR_LAST_CLAIM_CREDITS: dict(latest_claim.get("credits", {})) if latest_claim else {},
         }
 
-    def _last_claim_credits(self) -> dict:
-        for cycle in reversed(self.cycles):
-            if cycle.get("status") == STATUS_CLAIMED:
-                return dict(cycle.get("credits", {}))
-        return {}
+    def _latest_claim(self) -> dict | None:
+        return max(
+            (cycle for cycle in reversed(self.cycles) if cycle.get("status") == STATUS_CLAIMED),
+            key=lambda cycle: cycle.get("claimed_at") or cycle.get("finished_timestamp") or "",
+            default=None,
+        )
 
 
 def _ignored(value: str | None) -> bool:

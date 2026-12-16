@@ -91,6 +91,12 @@ dem ersten Claim beitreten; die 1,0 wird dann geteilt.
 `custom_components/dishwasher_duty/` nach `<config>/custom_components/` kopieren und Home
 Assistant neu starten.
 
+## Gemeinsame Historie für zwei Home-Assistant-Instanzen
+
+Eine Instanz erfasst die Spülgänge und speichert die Historie. Eine zweite
+Instanz, etwa ein Wandtablet, kann dieselbe Statistik anzeigen und das
+Ausräumen einem bestimmten Spülgang zuordnen. Siehe [Einrichtung des Remote-Clients](docs/TECHNICAL.md#remote-dishwasher-duty-client).
+
 ## Einrichtung
 
 Die Einrichtung hat zwei Schritte; beide lassen sich später über **Konfigurieren** am Eintrag
@@ -150,6 +156,7 @@ Wird eine Person aus der Konfiguration entfernt, werden auch ihr Sensor und ihr 
 | `dishwasher_duty.claim` | `person` | Offenen Zyklus für eine Person claimen. |
 | `dishwasher_duty.claim_multiple` | `persons` | Für mehrere Personen auf einmal claimen (gleichmäßig geteilt). |
 | `dishwasher_duty.cancel_claim` | `person` | Claim zurückziehen, solange das Fenster offen ist. Meldet einen Fehler, wenn kein Zyklus offen ist. |
+| `dishwasher_duty.claim_past_cycle` | `cycle_id`, `person` | Einen älteren, nicht geclaimten Zyklus einer konfigurierten Person zuordnen. |
 | `dishwasher_duty.get_statistics` | `start`, `end`, `person` (alle optional) | Statistik als **Aktions-Antwort**. |
 | `dishwasher_duty.reset_statistics` | `person` (optional) | ⚠️ Löscht Historie: alles oder nur Claims und Gutschriften dieser Person. |
 
@@ -171,6 +178,20 @@ response_variable: stats
 `stats` enthält `start`, `end`, `total_cycles`, `unclaimed_cycles`, `per_person`
 (`participations` und Summe der `credits` je Person) und eine chronologische `timeline` der
 Zyklen.
+
+Um einen vergessenen Claim nach dem Start eines neuen Programms nachzutragen, verwende die
+`cycle_id` des älteren Zyklus aus der Zeitleiste von `get_statistics`:
+
+```yaml
+action: dishwasher_duty.claim_past_cycle
+data:
+  cycle_id: "1796387307-1"
+  person: person.mia
+```
+
+Bei mehreren Spülmaschinen ist auch `config_entry_id` erforderlich. Ein nachgetragener Claim
+ergibt eine Gutschrift. In der Zeitleiste zeigt `claimed_at` den Zeitpunkt der Erfassung.
+Für den aktuell offenen Zyklus verwende die normale Claim-Aktion oder die Buttons.
 
 ## Automationsbeispiele
 

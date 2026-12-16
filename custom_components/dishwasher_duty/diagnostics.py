@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 
 from . import DishwasherDutyConfigEntry
 from .const import CONF_PERSONS
+from .remote import RemoteDishwasherDutyCoordinator
 
 TO_REDACT = {CONF_PERSONS}
 RECENT_CYCLES = 10
@@ -19,6 +20,8 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry (person ids are pseudonymised)."""
     coordinator = entry.runtime_data
+    if isinstance(coordinator, RemoteDishwasherDutyCoordinator):
+        return {"mode": "remote", "available": coordinator.last_update_success}
     alias = {person: f"person_{index}" for index, person in enumerate(coordinator.persons, 1)}
 
     def _anon(person: str) -> str:

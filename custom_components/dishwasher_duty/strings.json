@@ -124,6 +124,18 @@
     },
     "multiple_entries": {
       "message": "Several Dishwasher Duty entries are set up - choose one with the config_entry_id field."
+    },
+    "cycle_not_found": {
+      "message": "{title}: No cycle with ID {cycle_id} exists."
+    },
+    "cycle_not_open": {
+      "message": "{title}: The open cycle has changed. Cycle {cycle_id} could not be claimed."
+    },
+    "cycle_still_open": {
+      "message": "{title}: Cycle {cycle_id} is still open. Use the regular claim action."
+    },
+    "cycle_already_claimed": {
+      "message": "{title}: Cycle {cycle_id} has already been claimed."
     }
   },
   "issues": {
@@ -141,9 +153,13 @@
           "name": "Person",
           "description": "Person entity ID (person.mia), its slug (mia) or display name (Mia)."
         },
+        "cycle_id": {
+          "name": "Cycle ID",
+          "description": "Cycle ID from the Claimable sensor. The claim requires this cycle to be open."
+        },
         "config_entry_id": {
           "name": "Dishwasher",
-          "description": "Optional - the Dishwasher Duty entry to use. Required for statistics when several dishwashers are set up."
+          "description": "Required when a cycle ID is supplied and several dishwashers are set up."
         }
       }
     },
@@ -208,6 +224,24 @@
         "config_entry_id": {
           "name": "Dishwasher",
           "description": "Optional - the Dishwasher Duty entry to use. Required for statistics when several dishwashers are set up."
+        }
+      }
+    },
+    "claim_past_cycle": {
+      "name": "Claim past cycle",
+      "description": "Assign a previously closed, unclaimed cycle to one person.",
+      "fields": {
+        "cycle_id": {
+          "name": "Cycle ID",
+          "description": "Cycle ID from the timeline returned by get_statistics."
+        },
+        "person": {
+          "name": "Person",
+          "description": "Person entity ID (person.mia), its slug (mia) or display name (Mia)."
+        },
+        "config_entry_id": {
+          "name": "Dishwasher",
+          "description": "Required when several dishwashers are set up."
         }
       }
     }
