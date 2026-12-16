@@ -41,6 +41,8 @@ class DutyApi:
     stale_people = False
     close_during_read = False
     open_during_read = False
+    changed = "before"
+    close_after_stats = False
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -62,9 +64,14 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         current = self.timeline[-1]
+        if self.close_after_stats and self.calls and self.calls[-1][0] == "get_statistics":
+            self.changed = "after"
+            self.close_after_stats = False
+            current["status"] = "empty"
         return web.json_response(
             {
                 "entity_id": REMOTE_CLAIMABLE,
+                "last_changed": self.changed,
                 "state": "on" if self.current else "off",
                 "attributes": {
                     "cycle_id": self.current,
@@ -422,4 +429,16 @@ async def test_closed_window_can_open_during_statistics_read(hass, remote_api):
     await entry.runtime_data.async_refresh()
     assert entry.runtime_data.claim_open
     assert entry.runtime_data.data["cycle_id"] == CYCLE2
+    assert not api.writes
+
+
+async def test_window_opened_and_closed_between_two_off_reads(hass, remote_api):
+    api, origin = remote_api
+    api.current = None
+    entry = await setup_remote(hass, origin)
+    api.calls.clear()
+    api.close_after_stats = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.data["empty_cycles"] == 1
+    assert not entry.runtime_data.claim_open
     assert not api.writes

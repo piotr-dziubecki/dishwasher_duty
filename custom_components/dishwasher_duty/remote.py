@@ -237,21 +237,24 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             is_open = state["state"] == "on"
             cycle_id = attributes.get(ATTR_CYCLE_ID) if is_open else None
             claimers = [self._local_person(p) for p in attributes[ATTR_CURRENT_CLAIMERS]]
-            # Closed windows carry no ID to compare against the latest timeline row.
-            if not is_open:
-                after = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
-                if after["state"] != "off":
-                    if retry:
-                        return await self._read_consistent(retry=False)
-                    raise ValueError("Window opened during refresh")
-            if is_open and (
-                not isinstance(cycle_id, str)
-                or not cycle_id
-                or latest is None
-                or latest["status"] != STATUS_UNCLAIMED
-                or claimers != latest["claimers"]
-                or cycle_id != latest[ATTR_CYCLE_ID]
-                or attributes.get(ATTR_CLAIM_OPEN_SINCE) != latest["finished_timestamp"]
+            # The state can return to its previous value while statistics are in flight.
+            # Compare HA revisions, not last_reported (it also moves on unchanged polls).
+            after = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
+            changed = any(
+                state.get(key) != after.get(key)
+                for key in ("entity_id", "state", "last_changed", "last_updated", "attributes")
+            )
+            if changed or (
+                is_open
+                and (
+                    not isinstance(cycle_id, str)
+                    or not cycle_id
+                    or latest is None
+                    or latest["status"] != STATUS_UNCLAIMED
+                    or claimers != latest["claimers"]
+                    or cycle_id != latest[ATTR_CYCLE_ID]
+                    or attributes.get(ATTR_CLAIM_OPEN_SINCE) != latest["finished_timestamp"]
+                )
             ):
                 # HA may close the window or accept a new participant between the two reads.
                 if retry:
