@@ -36,6 +36,8 @@ class DutyApi:
     available = True
     reject_writes = False
     current = CYCLE2
+    finish_during_read = False
+    current_people = ()
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -65,7 +67,7 @@ class DutyApi:
                     "cycle_id": self.current,
                     "claim_open_since": current["finished_timestamp"] if self.current else None,
                     "co_claim_window_until": None,
-                    "current_claimers": [],
+                    "current_claimers": self.current_people,
                 },
             }
         )
@@ -79,6 +81,15 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         if service == "get_statistics":
+            if self.finish_during_read:
+                self.finish_during_read = False
+                self.current = None
+                self.timeline[-1].update(
+                    status="claimed",
+                    claimers=["person.home_alice"],
+                    credits={"person.home_alice": 1},
+                    claimed_at=dt_util.utcnow().isoformat(),
+                )
             assert "return_response" in request.query
             return web.json_response(
                 {
@@ -306,3 +317,36 @@ async def test_remote_displays_authority_claim_after_five_second_poll(hass, free
     await hass.async_block_till_done(wait_background_tasks=True)
     assert hass.states.get(LOCAL_CLAIMABLE).state == "off"
     assert hass.states.get(LOCAL_ALICE).state == "1.0"
+
+
+@pytest.mark.parametrize("current", [False, True])
+async def test_remote_alias_cannot_absorb_a_different_person(hass, remote_api, current):
+    api, origin = remote_api
+    if current:
+        api.current_people = ["person.alice"]
+        api.timeline[-1]["claimers"] = list(api.current_people)
+    else:
+        api.timeline[0].update(
+            status="claimed",
+            claimers=["person.home_alice", "person.alice"],
+            credits={"person.home_alice": 0.5, "person.alice": 0.5},
+            claimed_at=dt_util.utcnow().isoformat(),
+        )
+    await setup_remote(hass, origin)
+    assert hass.states.get(LOCAL_CLAIMABLE).state == "unavailable"
+    assert not api.writes
+
+
+async def test_remote_rechecks_live_state_when_run_finishes_during_read(hass, remote_api):
+    api, origin = remote_api
+    api.finish_during_read = True
+    await setup_remote(hass, origin)
+    assert hass.states.get(LOCAL_CLAIMABLE).state == "off"
+    assert hass.states.get(LOCAL_ALICE).state == "1.0"
+    assert not api.writes
+
+
+async def test_remote_reads_statistics_once_for_a_stable_window(hass, remote_api):
+    api, origin = remote_api
+    await setup_remote(hass, origin)
+    assert [name for name, _ in api.calls] == ["get_statistics"]

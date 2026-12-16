@@ -37,6 +37,7 @@ from .const import (
     SERVICE_CLAIM_PAST_CYCLE,
     SERVICE_GET_STATISTICS,
     STATUS_CLAIMED,
+    STATUS_UNCLAIMED,
 )
 from .coordinator import calculate_person_stats, normalize_person
 
@@ -143,6 +144,10 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._remote_people[resolved]
 
     def _local_person(self, person: str) -> str:
+        # An unmapped historical person can share a local ID with an alias.
+        # Never combine their credits or attribute a pending claim to that alias.
+        if person not in self._local_people and person in self._remote_people:
+            raise ValueError("Remote person conflicts with a configured local alias")
         return self._local_people.get(person, person)
 
     async def _request(
@@ -206,8 +211,10 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Remote Dishwasher Duty returned invalid statistics") from None
 
     async def _async_update_data(self) -> dict[str, Any]:
+        return await self._read_consistent(retry=True)
+
+    async def _read_consistent(self, *, retry: bool) -> dict[str, Any]:
         state = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
-        statistics = await self._statistics()
         try:
             if state["entity_id"] != self._remote.claimable_entity or state["state"] not in (
                 "on",
@@ -222,15 +229,30 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             latest = timeline[-1] if timeline else None
             is_open = state["state"] == "on"
             cycle_id = attributes.get(ATTR_CYCLE_ID) if is_open else None
-            if is_open and (
-                not isinstance(cycle_id, str)
-                or not cycle_id
-                or latest is None
-                or cycle_id != latest[ATTR_CYCLE_ID]
-                or attributes.get(ATTR_CLAIM_OPEN_SINCE) != latest["finished_timestamp"]
-            ):
-                raise ValueError("Cycle changed during refresh or source lacks exact claims")
             claimers = [self._local_person(p) for p in attributes[ATTR_CURRENT_CLAIMERS]]
+            # The state can return to its previous value while statistics are in flight.
+            # Compare HA revisions, not last_reported (it also moves on unchanged polls).
+            after = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
+            changed = any(
+                state.get(key) != after.get(key)
+                for key in ("entity_id", "state", "last_changed", "last_updated", "attributes")
+            )
+            if changed or (
+                is_open
+                and (
+                    not isinstance(cycle_id, str)
+                    or not cycle_id
+                    or latest is None
+                    or latest["status"] != STATUS_UNCLAIMED
+                    or claimers != latest["claimers"]
+                    or cycle_id != latest[ATTR_CYCLE_ID]
+                    or attributes.get(ATTR_CLAIM_OPEN_SINCE) != latest["finished_timestamp"]
+                )
+            ):
+                # HA may close the window or accept a new participant between the two reads.
+                if retry:
+                    return await self._read_consistent(retry=False)
+                raise ValueError("Cycle changed during refresh or source lacks exact claims")
             latest_claim = max(
                 (c for c in reversed(timeline) if c["status"] == STATUS_CLAIMED),
                 key=lambda c: c["claimed_at"] or c["finished_timestamp"],
