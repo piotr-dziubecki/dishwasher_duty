@@ -150,6 +150,10 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return self._remote_people[resolved]
 
     def _local_person(self, person: str) -> str:
+        # An unmapped historical person can share a local ID with an alias.
+        # Never combine their credits or attribute a pending claim to that alias.
+        if person not in self._local_people and person in self._remote_people:
+            raise ValueError("Remote person conflicts with a configured local alias")
         return self._local_people.get(person, person)
 
     async def _request(

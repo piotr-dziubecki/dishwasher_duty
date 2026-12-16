@@ -43,6 +43,7 @@ class DutyApi:
     open_during_read = False
     changed = "before"
     close_after_stats = False
+    finish_during_read = False
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -102,6 +103,15 @@ class DutyApi:
                 self.close_during_read = False
                 self.current = None
                 self.timeline[-1]["status"] = "empty"
+            if self.finish_during_read:
+                self.finish_during_read = False
+                self.current = None
+                self.timeline[-1].update(
+                    status="claimed",
+                    claimers=["person.home_alice"],
+                    credits={"person.home_alice": 1},
+                    claimed_at=dt_util.utcnow().isoformat(),
+                )
             assert "return_response" in request.query
             return web.json_response(
                 {
@@ -442,3 +452,35 @@ async def test_window_opened_and_closed_between_two_off_reads(hass, remote_api):
     assert entry.runtime_data.data["empty_cycles"] == 1
     assert not entry.runtime_data.claim_open
     assert not api.writes
+
+
+@pytest.mark.parametrize("current", [False, True])
+async def test_remote_alias_cannot_absorb_a_different_person(hass, remote_api, current):
+    api, origin = remote_api
+    if current:
+        api.timeline[-1]["claimers"] = ["person.alice"]
+    else:
+        api.timeline[0].update(
+            status="claimed",
+            claimers=["person.home_alice", "person.alice"],
+            credits={"person.home_alice": 0.5, "person.alice": 0.5},
+            claimed_at=dt_util.utcnow().isoformat(),
+        )
+    await setup_remote(hass, origin)
+    assert hass.states.get(LOCAL_CLAIMABLE).state == "unavailable"
+    assert not api.writes
+
+
+async def test_remote_rechecks_live_state_when_run_finishes_during_read(hass, remote_api):
+    api, origin = remote_api
+    api.finish_during_read = True
+    await setup_remote(hass, origin)
+    assert hass.states.get(LOCAL_CLAIMABLE).state == "off"
+    assert hass.states.get(LOCAL_ALICE).state == "1.0"
+    assert not api.writes
+
+
+async def test_remote_reads_statistics_once_for_a_stable_window(hass, remote_api):
+    api, origin = remote_api
+    await setup_remote(hass, origin)
+    assert [name for name, _ in api.calls] == ["get_statistics"]
