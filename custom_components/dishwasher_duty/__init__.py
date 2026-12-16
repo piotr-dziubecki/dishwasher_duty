@@ -275,6 +275,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         if not coordinators:
             raise _error("unknown_person", person=person)
         open_ones = [c for c in coordinators if c.claim_open]
+        for coordinator in open_ones or coordinators[:1]:
+            if not await _can_decide(call, coordinator):
+                raise Unauthorized(context=call.context, permission=POLICY_CONTROL)
         if not open_ones:
             # Let the coordinator raise its translated "no open cycle" error.
             await coordinators[0].async_cancel_claim(person)

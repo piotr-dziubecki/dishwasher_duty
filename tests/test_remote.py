@@ -38,6 +38,8 @@ class DutyApi:
     supports_empty = False
     drop_response = False
     current = CYCLE2
+    stale_people = False
+    close_during_read = False
 
     def __init__(self):
         now = dt_util.utcnow()
@@ -67,7 +69,11 @@ class DutyApi:
                     "cycle_id": self.current,
                     "claim_open_since": current["finished_timestamp"] if self.current else None,
                     "co_claim_window_until": None,
-                    "current_claimers": [],
+                    "current_claimers": ["person.home_alice"]
+                    if self.stale_people
+                    else current["claimers"]
+                    if self.current
+                    else [],
                 },
             }
         )
@@ -81,6 +87,10 @@ class DutyApi:
         if not self.available:
             raise web.HTTPServiceUnavailable()
         if service == "get_statistics":
+            if self.close_during_read:
+                self.close_during_read = False
+                self.current = None
+                self.timeline[-1]["status"] = "empty"
             assert "return_response" in request.query
             return web.json_response(
                 {
@@ -378,3 +388,23 @@ async def test_lost_response_reads_back_once_and_exact_remote_cancel_maps_person
         )
     ]
     assert entry.runtime_data.data["timeline"][-1]["claimers"] == []
+
+
+async def test_retry_inconsistent_claim_window_without_writing(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    api.close_during_read = True
+    await entry.runtime_data.async_refresh()
+    assert entry.runtime_data.last_update_success
+    assert not entry.runtime_data.claim_open
+    assert entry.runtime_data.data["empty_cycles"] == 1
+    assert not api.writes
+
+
+async def test_inconsistent_participants_are_not_published(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    api.stale_people = True
+    await entry.runtime_data.async_refresh()
+    assert not entry.runtime_data.last_update_success
+    assert not api.writes

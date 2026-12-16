@@ -785,3 +785,25 @@ async def test_read_only_user_cannot_change_a_cycle(hass, hass_read_only_user):
         with pytest.raises(Unauthorized):
             await hass.services.async_call(DOMAIN, name, data, blocking=True, context=context)
     assert entry.runtime_data.claim_open
+
+
+async def test_legacy_cancel_respects_control_and_removed_participant(hass, hass_read_only_user):
+    entry = await setup_integration(hass, allow_co_claim=True)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    await c.async_claim("person.alice")
+    data = {"person": "person.alice", "config_entry_id": entry.entry_id}
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "cancel_claim",
+            data,
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    c._config[CONF_PERSONS] = ["person.bob"]
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "cancel_claim", {**data, "cycle_id": c.data["cycle_id"]}, blocking=True
+        )
+    assert c.cycles[-1]["claimers"] == ["person.alice"]

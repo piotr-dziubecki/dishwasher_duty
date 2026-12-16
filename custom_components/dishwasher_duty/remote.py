@@ -218,8 +218,10 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise UpdateFailed("Remote Dishwasher Duty returned invalid statistics") from None
 
     async def _async_update_data(self) -> dict[str, Any]:
+        return await self._read_consistent(retry=True)
+
+    async def _read_consistent(self, *, retry: bool) -> dict[str, Any]:
         state = await self._request("GET", f"/api/states/{self._remote.claimable_entity}")
-        statistics = await self._statistics()
         try:
             if state["entity_id"] != self._remote.claimable_entity or state["state"] not in (
                 "on",
@@ -234,15 +236,20 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             latest = timeline[-1] if timeline else None
             is_open = state["state"] == "on"
             cycle_id = attributes.get(ATTR_CYCLE_ID) if is_open else None
+            claimers = [self._local_person(p) for p in attributes[ATTR_CURRENT_CLAIMERS]]
             if is_open and (
                 not isinstance(cycle_id, str)
                 or not cycle_id
                 or latest is None
+                or latest["status"] != STATUS_UNCLAIMED
+                or claimers != latest["claimers"]
                 or cycle_id != latest[ATTR_CYCLE_ID]
                 or attributes.get(ATTR_CLAIM_OPEN_SINCE) != latest["finished_timestamp"]
             ):
+                # HA may close the window or accept a new participant between the two reads.
+                if retry:
+                    return await self._read_consistent(retry=False)
                 raise ValueError("Cycle changed during refresh or source lacks exact claims")
-            claimers = [self._local_person(p) for p in attributes[ATTR_CURRENT_CLAIMERS]]
             latest_claim = max(
                 (c for c in reversed(timeline) if c["status"] == STATUS_CLAIMED),
                 key=lambda c: c["claimed_at"] or c["finished_timestamp"],

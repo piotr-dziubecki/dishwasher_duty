@@ -538,6 +538,10 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Withdraw a person's claim while the window is still open."""
         person = self._normalize_person(person)
         async with self._lock:
+            if person not in self.persons:
+                raise _validation_error(
+                    "person_not_authorised", person=person, title=self.config_entry.title
+                )
             cycle = self._current_cycle()
             if not self._claim_open or cycle is None:
                 raise _validation_error("no_open_cycle", title=self.config_entry.title)
