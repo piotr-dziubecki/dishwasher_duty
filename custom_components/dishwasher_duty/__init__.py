@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import (
@@ -12,7 +13,7 @@ from homeassistant.core import (
     ServiceResponse,
     SupportsResponse,
 )
-from homeassistant.exceptions import ConfigEntryError, ServiceValidationError
+from homeassistant.exceptions import ConfigEntryError, ServiceValidationError, Unauthorized
 from homeassistant.helpers import (
     config_validation as cv,
     entity_registry as er,
@@ -222,6 +223,22 @@ def _coordinator_for_cycle_call(hass: HomeAssistant, call: ServiceCall) -> Dishw
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
+    async def _can_decide(call: ServiceCall, coordinator: DishwasherDutyRuntime) -> bool:
+        """Match HA entity services, including trusted automations without a user."""
+        if not call.context.user_id:
+            return True
+        user = await hass.auth.async_get_user(call.context.user_id)
+        entity = er.async_get(hass).async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{coordinator.config_entry.entry_id}_claimable"
+        )
+        return bool(user and entity and user.permissions.check_entity(entity, POLICY_CONTROL))
+
+    async def _decision_target(call: ServiceCall) -> DishwasherDutyRuntime:
+        coordinator = _coordinator_for_cycle_call(hass, call)
+        if not await _can_decide(call, coordinator):
+            raise Unauthorized(context=call.context, permission=POLICY_CONTROL)
+        return coordinator
+
     async def _handle_claim(call: ServiceCall) -> None:
         person = call.data[ATTR_PERSON]
         cycle_id = call.data.get(ATTR_CYCLE_ID)
@@ -240,14 +257,14 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await coordinator.async_claim_past_cycle(call.data[ATTR_CYCLE_ID], call.data[ATTR_PERSON])
 
     async def _handle_empty(call: ServiceCall) -> None:
-        coordinator = _coordinator_for_cycle_call(hass, call)
+        coordinator = await _decision_target(call)
         await coordinator.async_set_empty(
             call.data[ATTR_CYCLE_ID], empty=call.service == SERVICE_MARK_EMPTY
         )
 
     async def _handle_cancel(call: ServiceCall) -> None:
         if ATTR_CYCLE_ID in call.data:
-            coordinator = _coordinator_for_cycle_call(hass, call)
+            coordinator = await _decision_target(call)
             await coordinator.async_cancel_claim(
                 call.data[ATTR_PERSON], cycle_id=call.data[ATTR_CYCLE_ID]
             )
@@ -274,8 +291,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         if end:
             end = dt_util.as_utc(end)
         if isinstance(coordinator, RemoteDishwasherDutyCoordinator):
-            return await coordinator.async_get_statistics(start, end, call.data.get(ATTR_PERSON))
-        return coordinator.get_statistics(start, end, call.data.get(ATTR_PERSON))
+            stats = await coordinator.async_get_statistics(start, end, call.data.get(ATTR_PERSON))
+        else:
+            stats = coordinator.get_statistics(start, end, call.data.get(ATTR_PERSON))
+        if not await _can_decide(call, coordinator):
+            return {**stats, "cycle_actions": []}
+        return stats
 
     async def _handle_reset(call: ServiceCall) -> None:
         _require_local(hass)

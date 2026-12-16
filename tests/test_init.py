@@ -5,7 +5,8 @@ from __future__ import annotations
 from datetime import timedelta
 
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.core import Context
+from homeassistant.exceptions import ServiceValidationError, Unauthorized
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
@@ -766,3 +767,21 @@ async def test_history_decisions_refresh_the_claimable_entity_without_moving_ope
         state = hass.states.get("binary_sensor.dishwasher_duty_claimable")
         assert state.attributes.get("empty_cycles") == count
         assert state.attributes["cycle_id"] == current
+
+
+async def test_read_only_user_cannot_change_a_cycle(hass, hass_read_only_user):
+    """Do not advertise or execute these actions for a read-only HA account."""
+    entry = await setup_integration(hass, allow_co_claim=True)
+    await _run_cycle(hass)
+    target = {"config_entry_id": entry.entry_id}
+    context = Context(user_id=hass_read_only_user.id)
+    stats = await hass.services.async_call(
+        DOMAIN, SERVICE_GET_STATISTICS, target, blocking=True, return_response=True, context=context
+    )
+    assert not stats["cycle_actions"]
+    target["cycle_id"] = stats["timeline"][0]["cycle_id"]
+    for name in ("mark_empty", "undo_empty", "cancel_claim"):
+        data = {**target, "person": "person.alice"} if name == "cancel_claim" else target
+        with pytest.raises(Unauthorized):
+            await hass.services.async_call(DOMAIN, name, data, blocking=True, context=context)
+    assert entry.runtime_data.claim_open
