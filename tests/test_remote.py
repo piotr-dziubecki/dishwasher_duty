@@ -10,14 +10,12 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
+import pytest_socket
 
 from custom_components.dishwasher_duty.const import DOMAIN
 from custom_components.dishwasher_duty.diagnostics import async_get_config_entry_diagnostics
 
 from .conftest import SENSOR, build_data
-
-pytestmark = pytest.mark.enable_socket
-
 
 TOKEN = "fictional-test-token"
 REMOTE_ENTRY = "authoritative-dishwasher"
@@ -203,12 +201,14 @@ class DutyApi:
 
 
 @pytest.fixture
-async def remote_api(aiohttp_server):
+async def remote_api(socket_enabled, aiohttp_server):
+    # Enable the fixture server before it binds, regardless of pytest hook order.
+    pytest_socket.socket_allow_hosts(["127.0.0.1"])
     api = DutyApi()
     app = web.Application()
     app.router.add_get(f"/api/states/{REMOTE_CLAIMABLE}", api.state)
     app.router.add_post(f"{DUTY_ROOT}{{service}}", api.action)
-    server = await aiohttp_server(app, access_log=None)
+    server = await aiohttp_server(app, host="127.0.0.1", access_log=None)
     return api, str(server.make_url("/"))
 
 
