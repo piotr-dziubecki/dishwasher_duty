@@ -68,7 +68,7 @@ the 1.0 is split among them.
 - **Persistence:** the cycle history and an open claim window (with its remaining time) survive
   restarts.
 - **Statistics:** credits per person in total and for today/week/month/year; the sensors have
-  `state_class: total_increasing`, so they work with history graphs and long-term statistics.
+  `state_class: total`, so they work with history graphs and long-term statistics.
 - **Several dishwashers:** each dishwasher is its own entry with its own entities.
 - UI translated into German, English, Spanish, French, Greek, Japanese and Norwegian Bokmål.
 

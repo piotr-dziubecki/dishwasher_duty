@@ -71,7 +71,7 @@ dem ersten Claim beitreten; die 1,0 wird dann geteilt.
 - **Persistenz:** Zyklus-Historie und ein offenes Claim-Fenster (mit Restzeit) überstehen
   Neustarts.
 - **Statistik:** Gutschriften je Person gesamt sowie für heute/Woche/Monat/Jahr; die Sensoren
-  haben `state_class: total_increasing` und funktionieren daher mit Verlaufsdiagrammen und
+  haben `state_class: total` und funktionieren daher mit Verlaufsdiagrammen und
   Langzeitstatistik.
 - **Mehrere Spülmaschinen:** Jede Spülmaschine ist ein eigener Eintrag mit eigenen Entitäten.
 - Oberfläche übersetzt in Deutsch, Englisch, Spanisch, Französisch, Griechisch, Japanisch und
