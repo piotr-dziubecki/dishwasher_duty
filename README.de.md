@@ -71,7 +71,7 @@ dem ersten Claim beitreten; die 1,0 wird dann geteilt.
 - **Persistenz:** Zyklus-Historie und ein offenes Claim-Fenster (mit Restzeit) überstehen
   Neustarts.
 - **Statistik:** Gutschriften je Person gesamt sowie für heute/Woche/Monat/Jahr; die Sensoren
-  haben `state_class: total_increasing` und funktionieren daher mit Verlaufsdiagrammen und
+  haben `state_class: total` und funktionieren daher mit Verlaufsdiagrammen und
   Langzeitstatistik.
 - **Mehrere Spülmaschinen:** Jede Spülmaschine ist ein eigener Eintrag mit eigenen Entitäten.
 - Oberfläche übersetzt in Deutsch, Englisch, Spanisch, Französisch, Griechisch, Japanisch und
@@ -156,6 +156,7 @@ Wird eine Person aus der Konfiguration entfernt, werden auch ihr Sensor und ihr 
 | `dishwasher_duty.claim` | `person` | Offenen Zyklus für eine Person claimen. |
 | `dishwasher_duty.claim_multiple` | `persons` | Für mehrere Personen auf einmal claimen (gleichmäßig geteilt). |
 | `dishwasher_duty.cancel_claim` | `person` | Claim zurückziehen, solange das Fenster offen ist. Meldet einen Fehler, wenn kein Zyklus offen ist. |
+| `dishwasher_duty.set_unload` | `config_entry_id`, `cycle_id`, `expected_status`, `expected_claimers`, `persons` | Alle Beteiligten bestätigen oder mit `persons: []` die Zuordnung aufheben. [Datum und Beispiel](README.md#confirm-an-unload) |
 | `dishwasher_duty.claim_past_cycle` | `cycle_id`, `person` | Einen älteren, nicht geclaimten Zyklus einer konfigurierten Person zuordnen. |
 | `dishwasher_duty.get_statistics` | `start`, `end`, `person` (alle optional) | Statistik als **Aktions-Antwort**. |
 | `dishwasher_duty.reset_statistics` | `person` (optional) | ⚠️ Löscht Historie: alles oder nur Claims und Gutschriften dieser Person. |
@@ -273,8 +274,8 @@ cards:
 - **Eine Gutschrift pro Zyklus = 1,0.** Bei n Claimern bekommt jeder ⌊100/n⌋ Hundertstel
   (abgerundet); die übrigen Hundertstel gehen an die ersten Claimer, die Summe ist also immer
   genau 1,00 (3 Personen → 0,34 / 0,33 / 0,33).
-- **Zeitpunkt:** Gutschriften zählen zum Zeitpunkt, an dem der Zyklus abgeschlossen wurde
-  (`claimed_at`).
+- **Zeitpunkt:** Für die Gutschriften zählt der Tag des Ausräumens (`unloaded_on`).
+  Ohne dieses Datum zählt weiterhin der Tag der Erfassung (`claimed_at`).
 - **Das Fenster schließt**, wenn das nächste Programm startet („Läuft"-Wert), nicht bei
   `ready`/`unavailable` – du kannst also auch nach dem Ausschalten noch claimen. Gab es Claims,
   wird der Zyklus abgeschlossen; sonst bleibt er ungeclaimt, zählt aber trotzdem.

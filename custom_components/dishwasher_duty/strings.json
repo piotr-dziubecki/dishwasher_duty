@@ -279,6 +279,40 @@
           "description": "Local Dishwasher Duty config entry ID."
         }
       }
+    },
+    "set_unload": {
+      "name": "Confirm or undo unload",
+      "description": "Save the entire selection for one current or historical cycle.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Dishwasher",
+          "description": "Local Dishwasher Duty config entry ID."
+        },
+        "cycle_id": {
+          "name": "Cycle ID",
+          "description": "Exact cycle ID from get_statistics."
+        },
+        "persons": {
+          "name": "Participants",
+          "description": "Send the full list of person entity IDs or [] to undo."
+        },
+        "expected_claimers": {
+          "name": "Previous participants",
+          "description": "Copy claimers from the displayed cycle, including an empty list."
+        },
+        "expected_status": {
+          "name": "Previous status",
+          "description": "Copy the status from the displayed cycle."
+        },
+        "unloaded_on": {
+          "name": "Unload date",
+          "description": "Local calendar date from cycle completion through today."
+        },
+        "expected_unloaded_on": {
+          "name": "Previous unload date",
+          "description": "Copy unloaded_on from the displayed cycle, or null if absent."
+        }
+      }
     }
   }
 }

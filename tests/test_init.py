@@ -807,3 +807,163 @@ async def test_legacy_cancel_respects_control_and_removed_participant(hass, hass
             DOMAIN, "cancel_claim", {**data, "cycle_id": c.data["cycle_id"]}, blocking=True
         )
     assert c.cycles[-1]["claimers"] == ["person.alice"]
+
+
+@pytest.mark.parametrize("co_claim", [False, True])
+async def test_set_unload_save_edit_and_clear_exact_cycle(hass, freezer, co_claim):
+    entry = await setup_integration(hass, allow_co_claim=co_claim)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    assert "set_unload" in c.get_statistics(None, None, None)["cycle_actions"]
+    target = {"config_entry_id": entry.entry_id, "cycle_id": c.data["cycle_id"]}
+
+    async def save(before, after):
+        payload = dict(
+            **target,
+            expected_status="claimed" if before else "unclaimed",
+            expected_claimers=before,
+            persons=after,
+        )
+        await hass.services.async_call(DOMAIN, "set_unload", payload, blocking=True)
+
+    await save([], PERSONS)
+    assert not c.claim_open
+    assert c.cycles[0]["credits"] == dict(zip(PERSONS, [0.34, 0.33, 0.33], strict=True))
+    timestamp = c.cycles[0]["claimed_at"]
+    freezer.tick(60)
+    await save([], PERSONS)
+    assert c.cycles[0]["claimed_at"] == timestamp
+    with pytest.raises(ServiceValidationError):
+        await save([], PERSONS[:1])
+    await save(PERSONS, PERSONS[1:])
+    assert c.cycles[0]["credits"] == dict.fromkeys(PERSONS[1:], 0.5)
+    with pytest.raises(ServiceValidationError):
+        await save(PERSONS, [])
+    await save(PERSONS[1:], [])
+    await save(PERSONS[1:], [])
+    assert c.claim_open
+    assert c.data["cycle_id"] == target["cycle_id"]
+    assert c.cycles[0]["credits"] == {}
+    assert c.cycles[0]["claimed_at"] is None
+    assert c.total_cycles == 1
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert entry.runtime_data.data["cycle_id"] == target["cycle_id"]
+
+
+async def test_set_unload_rejects_unavailable_people_and_unauthorized(hass, hass_read_only_user):
+    entry = await setup_integration(hass)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    payload = {
+        "config_entry_id": entry.entry_id,
+        "cycle_id": c.data["cycle_id"],
+        "expected_status": "unclaimed",
+        "expected_claimers": [],
+        "persons": PERSONS,
+    }
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            DOMAIN,
+            "set_unload",
+            payload,
+            blocking=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    for invalid in (
+        {"persons": ["person.alice", "person.other"]},
+        {"persons": ["person.alice"] * 2},
+        {"cycle_id": "missing"},
+        {"expected_status": "claimed"},
+    ):
+        with pytest.raises(ServiceValidationError):
+            await hass.services.async_call(DOMAIN, "set_unload", payload | invalid, blocking=True)
+    assert c.cycles[0]["claimers"] == []
+    await c.async_set_empty(payload["cycle_id"], empty=True)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "set_unload", payload, blocking=True)
+    assert c.cycles[0]["status"] == "empty"
+
+
+async def test_wall_user_can_edit_previous_cycle_during_another_wash(hass):
+    from homeassistant.auth.const import GROUP_ID_USER
+    from pytest_homeassistant_custom_component.common import MockUser
+    import voluptuous as vol
+
+    user = MockUser(groups=[await hass.auth.async_get_group(GROUP_ID_USER)]).add_to_hass(hass)
+    assert not user.is_admin
+    context = Context(user_id=user.id)
+    entry = await setup_integration(hass, allow_co_claim=False)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    cycle_id = c.data["cycle_id"]
+    await c.async_claim(PERSONS[0])
+    hass.states.async_set(SENSOR, "run")
+    await hass.async_block_till_done()
+    day = dt_util.now().date().isoformat()
+    payload = {
+        "config_entry_id": entry.entry_id,
+        "cycle_id": cycle_id,
+        "expected_status": "claimed",
+        "expected_claimers": PERSONS[:1],
+        "expected_unloaded_on": None,
+        "persons": PERSONS[1:],
+        "unloaded_on": day,
+    }
+
+    async def save(data):
+        await hass.services.async_call(DOMAIN, "set_unload", data, blocking=True, context=context)
+
+    for key in ("cycle_id", "config_entry_id", "persons", "expected_status", "expected_claimers"):
+        with pytest.raises(vol.Invalid):
+            await save({k: v for k, v in payload.items() if k != key})
+    await save(payload)
+    assert not c.claim_open and c.total_cycles == 1
+    stats = await hass.services.async_call(
+        DOMAIN, SERVICE_GET_STATISTICS, {}, blocking=True, return_response=True, context=context
+    )
+    assert "set_unload" in stats["cycle_actions"]
+    assert stats["timeline"][0]["claimers"] == PERSONS[1:]
+    assert stats["timeline"][0]["unloaded_on"] == day
+    hass.states.async_set(SENSOR, "finished")
+    await hass.async_block_till_done()
+    assert c.data["cycle_id"] != cycle_id and c.total_cycles == 2
+
+
+async def test_undo_does_not_reopen_after_restart_during_new_run(hass):
+    entry = await setup_integration(hass, allow_co_claim=False)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    previous = c.cycles[-1]["cycle_id"]
+    await c.async_set_unload(previous, ["person.alice"], [], "unclaimed")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(SENSOR, "run")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    await c.async_set_unload(previous, [], ["person.alice"], "claimed")
+    assert not c.claim_open
+    hass.states.async_set(SENSOR, "finished")
+    await hass.async_block_till_done()
+    assert c.total_cycles == 2
+    assert c.claim_open
+    assert c.cycles[-1]["cycle_id"] != previous
+
+
+async def test_credit_sensor_supports_decreases_and_reassignment(hass):
+    entry = await setup_integration(hass, allow_co_claim=False)
+    c = entry.runtime_data
+    for _ in range(2):
+        await _run_cycle(hass)
+        cycle = c.cycles[-1]["cycle_id"]
+        await c.async_set_unload(cycle, ["person.alice"], [], "unclaimed")
+    entity = "sensor.dishwasher_duty_alice"
+    assert float(hass.states.get(entity).state) == 2
+    await c.async_set_unload(cycle, ["person.bob"], ["person.alice"], "claimed")
+    assert float(hass.states.get(entity).state) == 1
+    assert hass.states.get(entity).attributes["state_class"] == "total"
+    await c.async_set_unload(cycle, ["person.alice"], ["person.bob"], "claimed")
+    assert float(hass.states.get(entity).state) == 2
+    total = hass.states.get("sensor.dishwasher_duty_total_cycles")
+    assert total.attributes["state_class"] == "total_increasing"

@@ -131,6 +131,22 @@ def _period_starts(now_local: datetime) -> dict[str, date]:
     }
 
 
+def validate_participants(configured: list[str], *selections: list[str]) -> None:
+    """Reject a whole selection rather than silently dropping an unknown participant."""
+    for ids in selections:
+        if len(ids) != len(set(ids)) or not set(ids).issubset(configured):
+            raise ServiceValidationError("Select distinct configured people")
+
+
+def unload_matches(cycle: dict, persons: list[str], unloaded_on: str | None) -> bool:
+    """Match a finalized decision on retries, including any explicit calendar date."""
+    return (
+        cycle["status"] == (STATUS_CLAIMED if persons else STATUS_UNCLAIMED)
+        and cycle["claimers"] == persons
+        and (not persons or unloaded_on is None or cycle.get("unloaded_on") == unloaded_on)
+    )
+
+
 def calculate_person_stats(cycles: list[dict], person: str) -> dict[str, Any]:
     """Aggregate credit statistics for one person across all cycles."""
     now_local = dt_util.now()
@@ -154,16 +170,17 @@ def calculate_person_stats(cycles: list[dict], person: str) -> dict[str, Any]:
         ts = dt_util.parse_datetime(claimed_at) if claimed_at else None
         if ts is None:
             continue
-        local = dt_util.as_local(ts)
+        # A backfill can be recorded in a different month from the unload.
+        day = dt_util.parse_date(cycle.get("unloaded_on") or "") or dt_util.as_local(ts).date()
         if totals["last_claim"] is None or claimed_at > totals["last_claim"]:
             totals["last_claim"] = claimed_at
-        if local.date() >= starts["today"]:
+        if day >= starts["today"]:
             totals["credits_today"] += credit
-        if local.date() >= starts["week"]:
+        if day >= starts["week"]:
             totals["credits_this_week"] += credit
-        if local.date() >= starts["month"]:
+        if day >= starts["month"]:
             totals["credits_this_month"] += credit
-        if local.date() >= starts["year"]:
+        if day >= starts["year"]:
             totals["credits_this_year"] += credit
     for key in (
         "credits_total",
@@ -197,6 +214,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.cycles: list[dict] = []
         self._last_state: str | None = None
         self._claim_open: bool = False
+        self._started_since_finish = False
         self._current_cycle_id: str | None = None
         self._co_claim_until: datetime | None = None
 
@@ -269,9 +287,12 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 self._schedule_co_claim_timer(self._co_claim_until)
 
-        # Seed last_state from the live sensor if we have nothing stored.
+        # A programme may have started while HA was offline. Its running
+        # state supersedes the old claim window even before the next event.
         state = self.hass.states.get(self.source_sensor)
-        if self._last_state is None and state is not None and not _ignored(state.state):
+        if state is not None and states_match(state.state, self.running_value):
+            self._process_state_locked(state.state)
+        elif self._last_state is None and state is not None and not _ignored(state.state):
             self._last_state = state.state
 
         self._async_check_source_sensor(state is not None)
@@ -336,6 +357,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "total_cycles": self.total_cycles,
             "cycles": self.cycles,
             "last_state": self._last_state,
+            "started_since_finish": self._started_since_finish,
             "claim_open": self._claim_open,
             "current_cycle_id": self._current_cycle_id,
             "co_claim_until": (self._co_claim_until.isoformat() if self._co_claim_until else None),
@@ -354,6 +376,9 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         last_state = stored.get("last_state")
         # Older versions stored "unavailable"/"unknown" too; drop those.
         self._last_state = None if _ignored(last_state) else last_state
+        self._started_since_finish = stored.get(
+            "started_since_finish", states_match(self._last_state, self.running_value)
+        )
         self._claim_open = bool(stored.get("claim_open", False))
         self._current_cycle_id = stored.get("current_cycle_id")
         until = stored.get("co_claim_until")
@@ -389,8 +414,10 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         prev = self._last_state
 
         # A new run starting closes any still-open claim window.
-        if states_match(new_value, self.running_value) and self._claim_open:
-            self._close_open_window()
+        if states_match(new_value, self.running_value):
+            self._started_since_finish = True
+            if self._claim_open:
+                self._close_open_window()
 
         # Only a genuine running -> finished transition opens a new cycle.
         if states_match(new_value, self.finished_value) and states_match(prev, self.running_value):
@@ -417,6 +444,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "claimed_at": None,
             "status": STATUS_UNCLAIMED,
         }
+        self._started_since_finish = False
         self.cycles.append(cycle)
         self.total_cycles += 1
         self._claim_open = True
@@ -512,6 +540,66 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             cycle["claimers"] = [person]
             self._record_claim_locked(cycle)
+            self._save()
+        self.async_set_updated_data(self._snapshot())
+
+    async def async_set_unload(
+        self,
+        cycle_id: str,
+        persons: list[str],
+        expected_claimers: list[str],
+        expected_status: str,
+        unloaded_on: str | None = None,
+        expected_unloaded_on: str | None = "",
+    ) -> None:
+        """Commit one complete selection or undo it without moving a newer window."""
+        validate_participants(self.persons, persons, expected_claimers)
+        title = self.config_entry.title
+        async with self._lock:
+            cycle = self._find_cycle(cycle_id)
+            if cycle is None:
+                raise _validation_error("cycle_not_found", cycle_id=cycle_id, title=title)
+            if cycle["status"] == STATUS_EMPTY:
+                raise _validation_error("cycle_empty", cycle_id=cycle_id, title=title)
+            if unload_matches(cycle, persons, unloaded_on):
+                return
+            if (
+                cycle["status"] != expected_status
+                or cycle["claimers"] != expected_claimers
+                # Omitted skips the date check. Explicit null means a legacy or blank entry.
+                or (expected_unloaded_on != "" and cycle.get("unloaded_on") != expected_unloaded_on)
+            ):
+                raise ServiceValidationError("The unload changed. Refresh this cycle first.")
+
+            current = self._current_cycle_id == cycle_id
+            if persons:
+                finished = dt_util.as_local(
+                    dt_util.parse_datetime(cycle["finished_timestamp"])
+                ).date()
+                today = dt_util.now().date()
+                if unloaded_on is not None:
+                    day = dt_util.parse_date(unloaded_on)
+                    if day is None or not finished <= day <= today:
+                        raise ServiceValidationError("Choose a day from cycle completion to today")
+                elif cycle["claimed_at"]:
+                    day = (
+                        dt_util.parse_date(cycle.get("unloaded_on") or "")
+                        or dt_util.as_local(dt_util.parse_datetime(cycle["claimed_at"])).date()
+                    )
+                else:
+                    day = today if current else finished
+                cycle["claimers"] = list(persons)
+                self._record_claim_locked(cycle)
+                cycle["unloaded_on"] = day.isoformat()
+                if current:
+                    self._close_window_state()
+            else:
+                cycle.update(status=STATUS_UNCLAIMED, claimers=[], credits={}, claimed_at=None)
+                cycle.pop("unloaded_on", None)
+                if cycle is self.cycles[-1] and not self._started_since_finish:
+                    self._close_window_state()
+                    self._claim_open = True
+                    self._current_cycle_id = cycle_id
             self._save()
         self.async_set_updated_data(self._snapshot())
 
@@ -662,6 +750,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "cycle_id": cycle["cycle_id"],
                     "finished_timestamp": ts_raw,
                     "claimed_at": cycle.get("claimed_at"),
+                    **({"unloaded_on": cycle["unloaded_on"]} if "unloaded_on" in cycle else {}),
                     "claimers": list(cycle.get("claimers", [])),
                     "credits": dict(cycle.get("credits", {})),
                     "status": cycle.get("status"),
@@ -710,6 +799,7 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         # Nobody left who claimed it -> it is an unclaimed cycle now.
                         cycle["status"] = STATUS_UNCLAIMED
                         cycle["claimed_at"] = None
+                        cycle.pop("unloaded_on", None)
                         cycle["credits"] = {}
             self._save()
         _LOGGER.warning("%s: statistics reset (person=%s)", self.config_entry.title, person)

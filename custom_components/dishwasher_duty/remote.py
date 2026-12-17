@@ -40,12 +40,18 @@ from .const import (
     SERVICE_CLAIM_PAST_CYCLE,
     SERVICE_GET_STATISTICS,
     SERVICE_MARK_EMPTY,
+    SERVICE_SET_UNLOAD,
     SERVICE_UNDO_EMPTY,
     STATUS_CLAIMED,
     STATUS_EMPTY,
     STATUS_UNCLAIMED,
 )
-from .coordinator import calculate_person_stats, normalize_person
+from .coordinator import (
+    calculate_person_stats,
+    normalize_person,
+    unload_matches,
+    validate_participants,
+)
 
 if TYPE_CHECKING:
     from . import DishwasherDutyConfigEntry
@@ -210,6 +216,7 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         ATTR_CYCLE_ID: cycle[ATTR_CYCLE_ID],
                         "finished_timestamp": cycle["finished_timestamp"],
                         "claimed_at": cycle["claimed_at"],
+                        **({"unloaded_on": cycle["unloaded_on"]} if "unloaded_on" in cycle else {}),
                         "status": cycle["status"],
                         "claimers": [self._local_person(p) for p in cycle["claimers"]],
                         "credits": {self._local_person(p): c for p, c in cycle["credits"].items()},
@@ -325,6 +332,24 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ServiceValidationError("Remote Dishwasher Duty requires an explicit cycle_id")
         await self._async_claim(SERVICE_CLAIM_PAST_CYCLE, cycle_id, person)
 
+    async def async_set_unload(
+        self,
+        cycle_id: str,
+        persons: list[str],
+        expected_claimers: list[str],
+        expected_status: str,
+        **dates: str | None,
+    ) -> None:
+        """Send one exact decision. The authority compares the submitted snapshot."""
+        validate_participants(self.persons, persons, expected_claimers)
+        payload = {
+            "persons": [self._person(p) for p in persons],
+            "expected_claimers": [self._person(p) for p in expected_claimers],
+            "expected_status": expected_status,
+            **dates,
+        }
+        await self._async_cycle_action(SERVICE_SET_UNLOAD, cycle_id, selection=payload)
+
     async def async_set_empty(self, cycle_id: str, *, empty: bool) -> None:
         """Only forward a decision about one identified, unassigned cycle."""
         await self._async_cycle_action(
@@ -336,13 +361,23 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_cycle_action(SERVICE_CANCEL_CLAIM, cycle_id, person)
 
     async def _async_cycle_action(
-        self, action: str, cycle_id: str, person: str | None = None
+        self,
+        action: str,
+        cycle_id: str,
+        person: str | None = None,
+        *,
+        selection: dict[str, Any] | None = None,
     ) -> None:
         async with self._claim_lock:
             data = await self._async_require_refresh()
             if action not in data["statistics"]["cycle_actions"]:
                 raise ServiceValidationError(UNSUPPORTED)
-            payload = {ATTR_CONFIG_ENTRY_ID: self._remote.config_entry_id, ATTR_CYCLE_ID: cycle_id}
+            payload: dict[str, Any] = {
+                ATTR_CONFIG_ENTRY_ID: self._remote.config_entry_id,
+                ATTR_CYCLE_ID: cycle_id,
+            }
+            if selection is not None:
+                payload.update(selection)
             if person is not None:
                 if data[ATTR_CYCLE_ID] != cycle_id or not self.claim_open:
                     raise ServiceValidationError("The selected cycle is no longer open")
@@ -354,6 +389,9 @@ class RemoteDishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 if not cycle:
                     raise ServiceValidationError("The selected cycle is unavailable")
+                if selection is not None:
+                    persons = [self._local_person(p) for p in selection["persons"]]
+                    return unload_matches(cycle, persons, selection.get("unloaded_on"))
                 if person is not None:
                     return self._local_person(payload[ATTR_PERSON]) not in cycle["claimers"]
                 if cycle["claimers"] or cycle["status"] not in (STATUS_EMPTY, STATUS_UNCLAIMED):

@@ -279,6 +279,40 @@
           "description": "ID des lokalen Konfigurationseintrags."
         }
       }
+    },
+    "set_unload": {
+      "name": "Ausräumen bestätigen oder rückgängig machen",
+      "description": "Alle Beteiligten für einen aktuellen oder früheren Zyklus speichern.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Geschirrspüler",
+          "description": "ID des lokalen Konfigurationseintrags."
+        },
+        "cycle_id": {
+          "name": "Zyklus-ID",
+          "description": "Zyklus-ID aus get_statistics."
+        },
+        "persons": {
+          "name": "Beteiligte",
+          "description": "Alle Personen-IDs oder [] zum Zurücknehmen der Zuordnung."
+        },
+        "expected_claimers": {
+          "name": "Bisherige Beteiligte",
+          "description": "Die Liste claimers des angezeigten Zyklus, auch wenn sie leer ist."
+        },
+        "expected_status": {
+          "name": "Bisheriger Status",
+          "description": "Status des angezeigten Zyklus."
+        },
+        "unloaded_on": {
+          "name": "Tag des Ausräumens",
+          "description": "Lokales Datum zwischen Programmende und heute."
+        },
+        "expected_unloaded_on": {
+          "name": "Bisheriges Datum",
+          "description": "Wert unloaded_on des angezeigten Zyklus oder null, wenn er fehlt."
+        }
+      }
     }
   }
 }

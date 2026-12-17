@@ -101,16 +101,18 @@ timer for the remaining time.
 
 ## 6. Statistics & Recorder
 
-Per-person sensors expose `credits_total` as state (`state_class total_increasing`, so HA's
+Per-person sensors expose `credits_total` as state (`state_class total`, so HA's
 long-term statistics can chart credits over time) plus attributes `credits_today /
 credits_this_week / credits_this_month / credits_this_year / claims_count_total / last_claim`.
-Period sums are derived from each cycle's `claimed_at` converted to the HA local timezone, with
-week = ISO week (Monday). `async_track_time_change` at 00:00 local pushes a refresh so the
+Period sums use the local unload day (`unloaded_on`), falling back to the local date of
+`claimed_at` on older entries. Weeks begin on Monday. `async_track_time_change` at 00:00 local pushes a refresh so the
 period attributes roll over; a midnight rollover never touches `credits_total`.
 
 `get_statistics(start, end, person?)` (a `SupportsResponse.ONLY` service) returns
 `total_cycles`, `unclaimed_cycles`, `per_person` (participations + credit sum) and a
-chronological `timeline` for the range, including each cycle’s `claimed_at` timestamp.
+chronological `timeline` filtered by wash completion. It includes `claimed_at` and, when set,
+`unloaded_on`. A participant's balance can decrease on correction. Only the overall wash
+counter uses `total_increasing`.
 
 ## 7. Actions and multiple entries
 
