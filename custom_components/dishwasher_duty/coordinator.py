@@ -287,9 +287,12 @@ class DishwasherDutyCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             else:
                 self._schedule_co_claim_timer(self._co_claim_until)
 
-        # Seed last_state from the live sensor if we have nothing stored.
+        # A programme may have started while HA was offline. Its running
+        # state supersedes the old claim window even before the next event.
         state = self.hass.states.get(self.source_sensor)
-        if self._last_state is None and state is not None and not _ignored(state.state):
+        if state is not None and states_match(state.state, self.running_value):
+            self._process_state_locked(state.state)
+        elif self._last_state is None and state is not None and not _ignored(state.state):
             self._last_state = state.state
 
         self._async_check_source_sensor(state is not None)

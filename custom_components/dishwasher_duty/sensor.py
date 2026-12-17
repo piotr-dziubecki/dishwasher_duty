@@ -68,7 +68,8 @@ class PersonCreditsSensor(DishwasherDutyPersonEntity, SensorEntity):
     """Accumulated unload credits for one person."""
 
     _attr_translation_key = "person_credits"
-    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+    # Correcting an unload can decrease credits without a meter reset.
+    _attr_state_class = SensorStateClass.TOTAL
     _attr_native_unit_of_measurement = "credits"
     _attr_suggested_display_precision = 2
 

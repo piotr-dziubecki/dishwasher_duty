@@ -928,3 +928,42 @@ async def test_wall_user_can_edit_previous_cycle_during_another_wash(hass):
     hass.states.async_set(SENSOR, "finished")
     await hass.async_block_till_done()
     assert c.data["cycle_id"] != cycle_id and c.total_cycles == 2
+
+
+async def test_undo_does_not_reopen_after_restart_during_new_run(hass):
+    entry = await setup_integration(hass, allow_co_claim=False)
+    await _run_cycle(hass)
+    c = entry.runtime_data
+    previous = c.cycles[-1]["cycle_id"]
+    await c.async_set_unload(previous, ["person.alice"], [], "unclaimed")
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set(SENSOR, "run")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    c = entry.runtime_data
+    await c.async_set_unload(previous, [], ["person.alice"], "claimed")
+    assert not c.claim_open
+    hass.states.async_set(SENSOR, "finished")
+    await hass.async_block_till_done()
+    assert c.total_cycles == 2
+    assert c.claim_open
+    assert c.cycles[-1]["cycle_id"] != previous
+
+
+async def test_credit_sensor_supports_decreases_and_reassignment(hass):
+    entry = await setup_integration(hass, allow_co_claim=False)
+    c = entry.runtime_data
+    for _ in range(2):
+        await _run_cycle(hass)
+        cycle = c.cycles[-1]["cycle_id"]
+        await c.async_set_unload(cycle, ["person.alice"], [], "unclaimed")
+    entity = "sensor.dishwasher_duty_alice"
+    assert float(hass.states.get(entity).state) == 2
+    await c.async_set_unload(cycle, ["person.bob"], ["person.alice"], "claimed")
+    assert float(hass.states.get(entity).state) == 1
+    assert hass.states.get(entity).attributes["state_class"] == "total"
+    await c.async_set_unload(cycle, ["person.alice"], ["person.bob"], "claimed")
+    assert float(hass.states.get(entity).state) == 2
+    total = hass.states.get("sensor.dishwasher_duty_total_cycles")
+    assert total.attributes["state_class"] == "total_increasing"

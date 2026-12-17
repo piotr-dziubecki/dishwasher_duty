@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Reconcile a running programme at startup so undo cannot reopen an earlier wash. Person credits use the Home Assistant total state class so corrections can decrease a balance without a counter reset.
+
 ### Added
 - Confirm, edit or undo one unload with `set_unload`, including shared loads, calendar dates and remote clients. Daily and longer credit periods respect the unload date when provided.
 - Mark or undo an empty run by entry and cycle ID, including through a compatible remote client. Exact cancellation is available during a shared unload window.
