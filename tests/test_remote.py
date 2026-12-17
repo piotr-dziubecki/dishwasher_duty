@@ -125,7 +125,12 @@ class DutyApi:
                         **(
                             {
                                 "empty_cycles": sum(c["status"] == "empty" for c in self.timeline),
-                                "cycle_actions": ["mark_empty", "undo_empty", "cancel_claim"],
+                                "cycle_actions": [
+                                    "mark_empty",
+                                    "undo_empty",
+                                    "cancel_claim",
+                                    "set_unload",
+                                ],
                             }
                             if self.supports_empty
                             else {}
@@ -134,6 +139,24 @@ class DutyApi:
                     },
                 }
             )
+        if service == "set_unload":
+            cycle = next(c for c in self.timeline if c["cycle_id"] == data["cycle_id"])
+            if self.reject_writes or data["expected_claimers"] != cycle["claimers"]:
+                raise web.HTTPConflict()
+            people = data["persons"]
+            cycle.update(
+                claimers=people,
+                status="claimed" if people else "unclaimed",
+                credits={p: 1 / len(people) for p in people},
+                claimed_at=dt_util.utcnow().isoformat() if people else None,
+            )
+            if people:
+                cycle["unloaded_on"] = data["unloaded_on"]
+            else:
+                cycle.pop("unloaded_on", None)
+            if self.drop_response:
+                raise web.HTTPGatewayTimeout()
+            return web.json_response([])
         assert service in {"cancel_claim", "claim", "claim_past_cycle", "mark_empty", "undo_empty"}
         if self.reject_writes:
             raise web.HTTPServiceUnavailable()
@@ -484,3 +507,48 @@ async def test_remote_reads_statistics_once_for_a_stable_window(hass, remote_api
     api, origin = remote_api
     await setup_remote(hass, origin)
     assert [name for name, _ in api.calls] == ["get_statistics"]
+
+
+async def test_remote_set_unload_maps_both_lists_and_confirms_after_timeout(hass, remote_api):
+    api, origin = remote_api
+    entry = await setup_remote(hass, origin)
+    day = dt_util.now().date().isoformat()
+    payload = {
+        "config_entry_id": entry.entry_id,
+        "cycle_id": CYCLE1,
+        "expected_status": "unclaimed",
+        "expected_claimers": [],
+        "expected_unloaded_on": None,
+        "persons": ["person.alice", "person.bob"],
+        "unloaded_on": day,
+    }
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "set_unload", payload)
+    assert not api.writes
+    api.supports_empty = True
+    api.drop_response = True
+    await call(hass, "set_unload", payload)
+    await call(hass, "set_unload", payload)
+    mapped = ["person.home_alice", "person.bob"]
+    assert api.writes == [
+        ("set_unload", payload | {"config_entry_id": REMOTE_ENTRY, "persons": mapped})
+    ]
+    saved = entry.runtime_data.data["timeline"][0]
+    assert saved["claimers"] == payload["persons"]
+    assert saved["unloaded_on"] == day
+    clear = {
+        **payload,
+        "expected_status": "claimed",
+        "expected_claimers": payload["persons"],
+        "expected_unloaded_on": day,
+        "persons": [],
+    }
+    # A form may still send its date when undoing the selection.
+    api.reject_writes = True
+    with pytest.raises(ServiceValidationError):
+        await call(hass, "set_unload", clear)
+    api.reject_writes = False
+    await call(hass, "set_unload", clear)
+    assert api.writes[-1][1]["expected_claimers"] == mapped
+    assert entry.runtime_data.data["timeline"][0]["claimers"] == []
+    assert entry.runtime_data.data["cycle_id"] == CYCLE2

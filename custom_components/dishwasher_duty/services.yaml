@@ -196,3 +196,56 @@ undo_empty:
       required: true
       selector:
         text:
+
+set_unload:
+  name: Confirm or undo unload
+  description: Save the entire selection for one current or historical cycle.
+  fields:
+    config_entry_id:
+      name: Dishwasher
+      description: Local Dishwasher Duty config entry ID.
+      required: true
+      selector:
+        config_entry:
+          integration: dishwasher_duty
+    cycle_id:
+      name: Cycle ID
+      description: Exact cycle ID from get_statistics.
+      required: true
+      selector:
+        text:
+    persons:
+      name: Participants
+      description: Send the full list of person entity IDs or [] to undo.
+      required: true
+      selector:
+        entity:
+          domain: person
+          multiple: true
+    expected_claimers:
+      name: Previous participants
+      description: Copy claimers from the displayed cycle, including an empty list.
+      required: true
+      selector:
+        entity:
+          domain: person
+          multiple: true
+    expected_status:
+      name: Previous status
+      description: Copy the status from the displayed cycle.
+      required: true
+      selector:
+        select:
+          options:
+            - unclaimed
+            - claimed
+    unloaded_on:
+      name: Unload date
+      description: Local calendar date from cycle completion through today.
+      selector:
+        date:
+    expected_unloaded_on:
+      name: Previous unload date
+      description: Copy unloaded_on from the displayed cycle, or null if absent.
+      selector:
+        date:

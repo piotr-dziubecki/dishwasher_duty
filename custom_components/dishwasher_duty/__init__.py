@@ -40,7 +40,10 @@ from .const import (
     SERVICE_GET_STATISTICS,
     SERVICE_MARK_EMPTY,
     SERVICE_RESET_STATISTICS,
+    SERVICE_SET_UNLOAD,
     SERVICE_UNDO_EMPTY,
+    STATUS_CLAIMED,
+    STATUS_UNCLAIMED,
 )
 from .coordinator import DishwasherDutyCoordinator, person_key
 from .remote import (
@@ -77,6 +80,18 @@ _EXACT_CYCLE = {
     vol.Required(ATTR_CYCLE_ID): vol.All(str, vol.Length(min=1)),
 }
 EMPTY_SCHEMA = vol.Schema(_EXACT_CYCLE)
+_PERSON_IDS = [vol.All(str, cv.entity_id, vol.Match(r"person\."))]
+_DAY = vol.All(str, vol.Match(r"^\d{4}-\d{2}-\d{2}\Z"))
+SET_UNLOAD_SCHEMA = vol.Schema(
+    {
+        **_EXACT_CYCLE,
+        vol.Required(ATTR_PERSONS): _PERSON_IDS,
+        vol.Required("expected_claimers"): _PERSON_IDS,
+        vol.Required("expected_status"): vol.In((STATUS_CLAIMED, STATUS_UNCLAIMED)),
+        vol.Optional("unloaded_on"): _DAY,
+        vol.Optional("expected_unloaded_on"): vol.Any(None, _DAY),
+    }
+)
 CANCEL_SCHEMA = vol.Any(
     vol.Schema({vol.Required(ATTR_PERSON): cv.string, **_EXACT_CYCLE}),
     vol.Schema({vol.Required(ATTR_PERSON): cv.string, **_ENTRY_FIELD}),
@@ -256,6 +271,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         coordinator = _coordinator_for_cycle_call(hass, call)
         await coordinator.async_claim_past_cycle(call.data[ATTR_CYCLE_ID], call.data[ATTR_PERSON])
 
+    async def _handle_set_unload(call: ServiceCall) -> None:
+        coordinator = await _decision_target(call)
+        fields = dict(call.data)
+        del fields[ATTR_CONFIG_ENTRY_ID]
+        await coordinator.async_set_unload(**fields)
+
     async def _handle_empty(call: ServiceCall) -> None:
         coordinator = await _decision_target(call)
         await coordinator.async_set_empty(
@@ -319,6 +340,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
         SERVICE_CLAIM_PAST_CYCLE,
         _handle_claim_past_cycle,
         schema=CLAIM_PAST_CYCLE_SCHEMA,
+    )
+    hass.services.async_register(
+        DOMAIN, SERVICE_SET_UNLOAD, _handle_set_unload, schema=SET_UNLOAD_SCHEMA
     )
     for action in (SERVICE_MARK_EMPTY, SERVICE_UNDO_EMPTY):
         hass.services.async_register(DOMAIN, action, _handle_empty, schema=EMPTY_SCHEMA)

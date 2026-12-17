@@ -392,3 +392,78 @@ def test_distribute_credits_floors():
     assert distribute_credits(["a", "b", "c"]) == {"a": 0.34, "b": 0.33, "c": 0.33}
     six = distribute_credits([str(i) for i in range(6)])
     assert list(six.values()) == [0.17, 0.17, 0.17, 0.17, 0.16, 0.16]
+
+
+async def test_late_unload_credits_finish_date_and_preserves_current_window(make_coordinator):
+    c = await make_coordinator()
+    with freeze_time("2026-04-30 12:00:00"):
+        await feed(c, "run", "finished")
+        earlier = c.data["cycle_id"]
+    with freeze_time("2026-05-02 12:00:00"):
+        await feed(c, "run", "finished")
+        current = c.data["cycle_id"]
+        await c.async_claim("person.carol")
+        until = c._co_claim_until
+        people = ["person.alice", "person.bob"]
+        await c.async_set_unload(earlier, people, [], "unclaimed")
+        stats = c.person_stats("person.alice")
+        assert stats["credits_total"] == 0.5
+        assert stats["credits_today"] == stats["credits_this_month"] == 0
+        assert stats["last_claim"].startswith("2026-05-02")
+        await c.async_set_unload(earlier, [], people, "claimed")
+        assert c.data["cycle_id"] == current and c._co_claim_until == until
+        assert c.person_stats("person.alice")["credits_total"] == 0
+        await c.async_set_unload(current, people, ["person.carol"], "unclaimed")
+        assert not c.claim_open and c._unsub_timer is None
+
+
+async def test_undo_does_not_reopen_after_a_new_programme(make_coordinator):
+    c = await make_coordinator(allow_co_claim=False)
+    await feed(c, "run", "finished")
+    cycle_id = c.data["cycle_id"]
+    await c.async_claim("person.alice")
+    await feed(c, "run", "pause")
+    await c.async_set_unload(cycle_id, [], ["person.alice"], "claimed")
+    assert not c.claim_open
+    assert c.cycles[0]["status"] == "unclaimed"
+
+
+async def test_overnight_unload_defaults_to_today_and_can_correct_date(make_coordinator):
+    c = await make_coordinator()
+    with freeze_time("2026-04-30 12:00:00"):
+        await feed(c, "run", "finished", "off")
+        cycle = c.cycles[0]
+    with freeze_time("2026-05-01 12:00:00"):
+        key = cycle["cycle_id"]
+        people = ["person.alice"]
+        await c.async_set_unload(key, people, [], "unclaimed")
+        assert c.person_stats("person.alice")["credits_today"] == 1
+        claimed = cycle["claimed_at"]
+        for invalid in ("2026-04-29", "2026-05-02", "2026-04-31"):
+            with pytest.raises(ServiceValidationError):
+                await c.async_set_unload(key, people, people, "claimed", unloaded_on=invalid)
+        assert cycle["claimed_at"] == claimed
+        await c.async_set_unload(key, people, people, "claimed", unloaded_on="2026-04-30")
+        assert c.person_stats("person.alice")["credits_this_month"] == 0
+        assert c.get_statistics(None, None, None)["timeline"][0]["unloaded_on"] == "2026-04-30"
+        with pytest.raises(ServiceValidationError):
+            await c.async_set_unload(key, [], people, "claimed", expected_unloaded_on=None)
+        await c.async_set_unload(key, [], people, "claimed", expected_unloaded_on="2026-04-30")
+        assert "unloaded_on" not in cycle
+
+
+async def test_legacy_day_preserved_during_edit_and_invalid_selection_is_atomic(make_coordinator):
+    c = await make_coordinator(allow_co_claim=False)
+    with freeze_time("2026-04-30 12:00:00"):
+        await feed(c, "run", "finished")
+        await c.async_claim("person.alice")
+        key = c.cycles[0]["cycle_id"]
+        assert "unloaded_on" not in c.cycles[0]
+    with freeze_time("2026-05-02 12:00:00"):
+        for people in (["person.alice", "person.other"], ["person.alice"] * 2):
+            with pytest.raises(ServiceValidationError):
+                await c.async_set_unload(key, people, ["person.alice"], "claimed")
+        assert c.cycles[0]["claimers"] == ["person.alice"]
+        await c.async_set_unload(key, ["person.bob"], ["person.alice"], "claimed")
+        assert c.cycles[0]["unloaded_on"] == "2026-04-30"
+        assert c.person_stats("person.bob")["credits_this_month"] == 0

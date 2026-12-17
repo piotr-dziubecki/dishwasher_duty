@@ -148,6 +148,7 @@ or the display name (`Mia`), case-insensitive.
 | `dishwasher_duty.claim` | `person` | Claim the open cycle for one person. |
 | `dishwasher_duty.claim_multiple` | `persons` | Claim for several people at once (credit shared equally). |
 | `dishwasher_duty.cancel_claim` | `person` | Withdraw a claim while the window is open. Fails with an error if no cycle is open. |
+| `dishwasher_duty.set_unload` | `config_entry_id`, `cycle_id`, `expected_status`, `expected_claimers`, `persons` | Confirm, edit or undo an unload with one call. Optional dates below. |
 | `dishwasher_duty.claim_past_cycle` | `cycle_id`, `person` | Assign an older unclaimed cycle to one configured person. |
 | `dishwasher_duty.get_statistics` | `start`, `end`, `person` (all optional) | Statistics as an **action response**. |
 | `dishwasher_duty.reset_statistics` | `person` (optional) | ⚠️ Deletes history: everything, or only this person's claims and credits. |
@@ -182,6 +183,37 @@ data:
 Add `config_entry_id` when several dishwashers are set up. An older claim earns one credit.
 The timeline's `claimed_at` records when the claim was entered. Use the regular claim action
 or buttons for the currently open cycle.
+
+### Confirm an unload
+
+Keep selections local until confirmation. If `get_statistics` advertises
+`set_unload` in `cycle_actions`, send the local entry ID and the displayed
+cycle's ID, status and participant list. Include `expected_unloaded_on`
+with the stored date, or `null` for a cycle without one, to guard date edits.
+
+```yaml
+action: dishwasher_duty.set_unload
+data:
+  config_entry_id: "your-entry-id"
+  cycle_id: "1796387307-1"
+  expected_status: unclaimed
+  expected_claimers: []
+  expected_unloaded_on: null
+  persons: [person.mia, person.ben]
+```
+
+This finalizes the entire list immediately, regardless of the co-claim
+timer setting. To edit a saved unload, send the new list and the previous
+values from the timeline. Use `persons: []` to undo it. Only the latest
+cycle can reopen, and only before another programme starts. An empty
+cleaning run must first be restored with `undo_empty`. On a conflict,
+reload the timeline before deciding again.
+
+`unloaded_on` is an optional local calendar date (`YYYY-MM-DD`) between
+programme completion and today. By default a current cycle uses today,
+a backfill uses the day the wash ended, and an edit keeps the previous
+date. The timeline keeps the actual save time in `claimed_at`.
+The permission and remote compatibility rules below apply.
 
 ### Empty runs and shared displays
 
@@ -272,7 +304,9 @@ cards:
 - **One credit per cycle = 1.0.** With n claimers everybody gets ⌊100/n⌋ hundredths (rounded
   down); the remaining hundredths go to the first claimers, so the sum is always exactly 1.00
   (3 people → 0.34 / 0.33 / 0.33).
-- **Timing:** credits count for the moment the cycle was finalised (`claimed_at`).
+- **Timing:** daily, weekly, monthly and yearly credits follow `unloaded_on`.
+  Entries without an unload date retain their `claimed_at` day. The time-range
+  filter on `get_statistics` still selects cycles by programme completion.
 - **The window closes** when the next programme starts (the *running* value), not when the
   machine goes to `ready`/`unavailable` — so you can still claim after the machine switched off.
   If people had claimed, the cycle is finalised; otherwise it stays unclaimed but is still counted.
